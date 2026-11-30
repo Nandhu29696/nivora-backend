@@ -1,0 +1,91 @@
+"""WhatsApp Cloud API (Meta) for the Notification Agent.
+
+Business-initiated messages must use templates approved in WhatsApp Manager. Nivora uses
+two, each with one body variable {{1}}:
+  nivora_code  — "Your Nivora code is {{1}}. It expires in 10 minutes."
+  nivora_alert — "{{1}}"   (the alert title and text)
+A number is only messaged after its owner proves it with a code (explicit opt-in).
+"""
+
+import re
+import secrets
+from datetime import datetime, timedelta
+
+import httpx
+
+from app.core.config import get_settings
+from app.core.security import hash_token
+
+transport: httpx.AsyncBaseTransport | None = None
+PHONE = re.compile(r"^\+[1-9]\d{7,14}$")  # E.164
+CODE_TTL = timedelta(minutes=10)
+MAX_CODE_ATTEMPTS = 5
+
+
+class WhatsAppError(Exception):
+    def __init__(self, message: str, *, retry: bool = False) -> None:
+        super().__init__(message)
+        self.retry = retry
+
+
+def is_configured() -> bool:
+    s = get_settings()
+    return bool(s.whatsapp_phone_number_id and s.whatsapp_access_token)
+
+
+def normalise(phone: str) -> str:
+    cleaned = re.sub(r"[\s()-]", "", phone)
+    if not PHONE.match(cleaned):
+        raise ValueError("Enter the number in international format, e.g. +44 7700 900123")
+    return cleaned
+
+
+def mask(phone: str | None) -> str | None:
+    return f"{phone[:3]} •••• {phone[-4:]}" if phone else None
+
+
+def new_code() -> tuple[str, str]:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    return code, hash_token(code)
+
+
+def code_expiry(now: datetime) -> datetime:
+    return now + CODE_TTL
+
+
+def template_text(text: str) -> str:
+    """WhatsApp rejects variables with newlines, tabs or more than 4 spaces in a row."""
+    text = re.sub(r"\s*\n\s*", " · ", text.strip())
+    return re.sub(r"[ \t]{2,}", " ", text)[:1000]
+
+
+async def send_template(to: str, template: str, text: str) -> str:
+    s = get_settings()
+    text = template_text(text)
+    url = (f"https://graph.facebook.com/{s.whatsapp_api_version}/"
+           f"{s.whatsapp_phone_number_id}/messages")
+    body = {
+        "messaging_product": "whatsapp",
+        "to": to.lstrip("+"),
+        "type": "template",
+        "template": {
+            "name": template,
+            "language": {"code": s.whatsapp_template_language},
+            "components": [{"type": "body", "parameters": [{"type": "text", "text": text}]}],
+        },
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10, transport=transport) as client:
+            res = await client.post(url, json=body,
+                                    headers={"Authorization": f"Bearer {s.whatsapp_access_token}"})
+    except httpx.HTTPError as exc:
+        raise WhatsAppError(f"WhatsApp unreachable: {type(exc).__name__}", retry=True) from exc
+    if res.status_code == 429 or res.status_code >= 500:
+        raise WhatsAppError(f"WhatsApp busy ({res.status_code})", retry=True)
+    if res.status_code != 200:
+        try:
+            detail = res.json().get("error", {}).get("message", "")
+        except ValueError:
+            detail = ""
+        raise WhatsAppError(f"WhatsApp refused the message ({res.status_code}) {detail}".strip())
+    return str(res.json()["messages"][0]["id"])

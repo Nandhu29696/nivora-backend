@@ -1,0 +1,254 @@
+"""News Agent runtime: fetch feeds, merge duplicate stories, summarise, rank and digest.
+
+Feeds are fetched once for everyone (public data). Ranking and digests are per user.
+Feed text is untrusted: it is cleaned to plain text, shown as-is, and only reaches the
+model inside <article> tags. Every story keeps links to all of its sources.
+"""
+
+import asyncio
+import hashlib
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+
+import feedparser
+import httpx
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.logging import log
+from app.models import JobRun, NewsDigest, NewsPreference, NewsStory, Profile, SavedPlace
+from app.news.feeds import DEFAULT_TOPICS, FEEDS, Feed
+from app.news.text import SAME_STORY, Ranked, clean, rank, similarity, tokens
+from app.notifications.service import notify
+from app.services import llm
+from app.services.timeutil import zone
+
+transport: httpx.AsyncBaseTransport | None = None  # tests swap in a MockTransport
+JOB = "news_refresh"
+DIGEST_SIZE = 6
+
+
+@dataclass
+class Item:
+    source: str
+    title: str
+    url: str
+    snippet: str
+    published_at: datetime
+
+
+async def _fetch(client: httpx.AsyncClient, feed: Feed, now: datetime) -> list[Item]:
+    try:
+        res = await client.get(feed.url, follow_redirects=True)
+        res.raise_for_status()
+    except httpx.HTTPError as exc:
+        log.warning("news_feed_failed", source=feed.source, error=type(exc).__name__)
+        return []
+    parsed = feedparser.parse(res.content)
+    items = []
+    for entry in parsed.entries[:40]:
+        title, url = clean(entry.get("title", ""), 300), entry.get("link", "")
+        if not title or not url.startswith(("https://", "http://")):
+            continue
+        stamp = entry.get("published_parsed") or entry.get("updated_parsed")
+        published = datetime(*stamp[:6], tzinfo=UTC) if stamp else now
+        items.append(Item(feed.source, title, url, clean(entry.get("summary", "")),
+                          min(published, now)))
+    return items
+
+
+class StorySummary(BaseModel):
+    summary: str = Field(min_length=1, max_length=400)
+
+
+async def _summarise(story: NewsStory, budget: list[int]) -> None:
+    snippets = [s for s in story.sources if s.get("snippet")]
+    if budget[0] > 0 and llm.is_configured("fast") and snippets:
+        budget[0] -= 1
+        try:
+            out = await llm.complete_json(
+                "fast",
+                "You write neutral news summaries for a personal assistant. Using only the "
+                "article snippets, write at most two short sentences on what happened. Don't "
+                "add facts, opinions or links. " + llm.untrusted_rule("article"),
+                "\n\n".join(llm.untrusted("article", f"{s['name']}: {story.title}\n{s['snippet']}",
+                                          800) for s in snippets[:4]),
+                StorySummary,
+            )
+            story.summary, story.summarized_by = out.summary, "llm"
+            story.summary_source_count = len(story.sources)
+            return
+        except (llm.LLMError, llm.LLMNotConfigured):
+            pass
+    if story.summarized_by != "llm":
+        best = max((s.get("snippet", "") for s in story.sources), key=len, default="")
+        story.summary = best[:280] + ("…" if len(best) > 280 else "")
+        story.summary_source_count = len(story.sources)
+
+
+async def refresh(db: AsyncSession, now: datetime, force: bool = False) -> int:
+    """Fetch every feed, merge into stories. Returns stories created or updated."""
+    s = get_settings()
+    job = await db.scalar(select(JobRun).where(JobRun.name == JOB)
+                          .with_for_update(skip_locked=True))
+    if job is None:
+        if await db.get(JobRun, JOB) is not None:
+            return 0  # another worker is refreshing right now
+        job = JobRun(name=JOB)
+        db.add(job)
+        await db.flush()
+    if not force and job.last_run_at and job.last_run_at > now - timedelta(
+            minutes=s.news_refresh_minutes):
+        return 0
+
+    cutoff = now - timedelta(hours=s.news_max_age_hours)
+    recent = list((await db.scalars(
+        select(NewsStory).where(NewsStory.published_at >= cutoff))).all())
+    index = [(story, tokens(story.title)) for story in recent]
+    known_urls = {src["url"] for story in recent for src in story.sources}
+
+    sem = asyncio.Semaphore(6)
+    headers = {"User-Agent": "NivoraNews/0.1 (+personal news digest)"}
+    async with httpx.AsyncClient(timeout=15, transport=transport, headers=headers) as client:
+        async def one(topic: str, feed: Feed) -> tuple[str, list[Item]]:
+            async with sem:
+                return topic, await _fetch(client, feed, now)
+        results = await asyncio.gather(*(one(t, f) for t, feeds in FEEDS.items() for f in feeds))
+
+    changed: dict[uuid.UUID | str, NewsStory] = {}
+    for topic, items in results:
+        for item in items:
+            if item.published_at < cutoff or item.url in known_urls:
+                continue
+            known_urls.add(item.url)
+            source = {"name": item.source, "url": item.url, "snippet": item.snippet,
+                      "published_at": item.published_at.isoformat()}
+            item_tokens = tokens(item.title)
+            best, best_score = None, 0.0
+            for story, story_tokens in index:
+                score = similarity(item_tokens, story_tokens)
+                if score > best_score:
+                    best, best_score = story, score
+            if best is not None and best_score >= SAME_STORY:
+                if item.source not in {src["name"] for src in best.sources}:
+                    best.sources = [*best.sources, source]
+                    best.published_at = max(best.published_at, item.published_at)
+                    changed[best.id or best.cluster_key] = best
+                continue
+            story = NewsStory(
+                cluster_key=hashlib.sha256(item.url.encode()).hexdigest(),
+                title=item.title, topic=topic, sources=[source],
+                published_at=item.published_at, summary="", summarized_by="fallback")
+            db.add(story)
+            index.append((story, item_tokens))
+            changed[story.cluster_key] = story
+
+    budget = [s.news_llm_summaries_per_run]
+    for story in changed.values():
+        if story.summarized_by != "llm" or story.summary_source_count < len(story.sources):
+            await _summarise(story, budget)
+
+    await db.execute(delete(NewsStory).where(NewsStory.published_at < now - 2 * (now - cutoff)))
+    job.last_run_at = now
+    await db.commit()
+    return len(changed)
+
+
+async def refresh_job(db: AsyncSession, now: datetime) -> int:
+    return await refresh(db, now)
+
+
+# ---------- per user ----------
+
+async def get_preferences(db: AsyncSession, user_id: uuid.UUID) -> NewsPreference:
+    prefs = await db.get(NewsPreference, user_id)
+    if prefs is None:
+        prefs = NewsPreference(user_id=user_id, topics=list(DEFAULT_TOPICS), keywords=[], muted=[])
+        db.add(prefs)
+        await db.flush()
+    return prefs
+
+
+async def ranked(db: AsyncSession, user_id: uuid.UUID, now: datetime, topic: str | None = None,
+                 limit: int = 30, max_age: timedelta | None = None
+                 ) -> list[tuple[NewsStory, Ranked]]:
+    prefs = await get_preferences(db, user_id)
+    places = [(p.label, p.name.split(",")[0].strip()) for p in (await db.scalars(
+        select(SavedPlace).where(SavedPlace.owner_user_id == user_id))).all()]
+    age = max_age or timedelta(hours=get_settings().news_max_age_hours)
+    q = select(NewsStory).where(NewsStory.published_at >= now - age)
+    if topic:
+        q = q.where(NewsStory.topic == topic)
+    out = []
+    for story in (await db.scalars(q)).all():
+        r = rank(title=story.title, summary=story.summary, topic=story.topic,
+                 source_count=len(story.sources), published_at=story.published_at, now=now,
+                 topics=prefs.topics or DEFAULT_TOPICS, keywords=prefs.keywords or [],
+                 muted=prefs.muted or [], places=places)
+        if r is not None:
+            out.append((story, r))
+    out.sort(key=lambda sr: (sr[1].score, sr[0].published_at), reverse=True)
+    return out[:limit]
+
+
+def _digest_text(stories: list[NewsStory]) -> str:
+    lines = []
+    for story in stories:
+        names = ", ".join(dict.fromkeys(s["name"] for s in story.sources))
+        lines.append(f"• {story.title} ({names})\n  {story.sources[0]['url']}")
+    return "\n".join(lines)[:1900]
+
+
+async def build_digest(db: AsyncSession, user_id: uuid.UUID, local_day: date,
+                       now: datetime) -> NewsDigest | None:
+    top = [s for s, _ in await ranked(db, user_id, now, limit=DIGEST_SIZE,
+                                      max_age=timedelta(hours=24))]
+    if not top:
+        return None
+    digest = NewsDigest(user_id=user_id, digest_date=local_day,
+                        story_ids=[str(s.id) for s in top])
+    try:
+        async with db.begin_nested():
+            db.add(digest)
+    except IntegrityError:
+        return None  # already sent today
+    await notify(db, user_id, "news", f"Your news digest: {len(top)} stories",
+                 _digest_text(top), now)
+    return digest
+
+
+async def digests_due(db: AsyncSession, now: datetime) -> int:
+    """Worker job: send each user's digest once a day, at their chosen local time."""
+    rows = (await db.execute(
+        select(NewsPreference, Profile.timezone)
+        .outerjoin(Profile, Profile.user_id == NewsPreference.user_id)
+        .where(NewsPreference.digest_enabled.is_(True)))).all()
+    sent = 0
+    for prefs, tz_name in rows:
+        local = now.astimezone(zone(tz_name))
+        if local.time() < prefs.digest_time:
+            continue
+        exists = await db.scalar(select(NewsDigest.id).where(
+            NewsDigest.user_id == prefs.user_id, NewsDigest.digest_date == local.date()))
+        if exists is None and await build_digest(db, prefs.user_id, local.date(), now):
+            sent += 1
+    await db.commit()
+    return sent
+
+
+async def todays_digest(db: AsyncSession, user_id: uuid.UUID,
+                        now: datetime) -> tuple[NewsDigest | None, list[NewsStory]]:
+    tz = (await db.get(Profile, user_id))
+    local_day = now.astimezone(zone(tz.timezone if tz else None)).date()
+    digest = await db.scalar(select(NewsDigest).where(
+        NewsDigest.user_id == user_id, NewsDigest.digest_date == local_day))
+    if digest is None:
+        return None, []
+    ids = [uuid.UUID(i) for i in digest.story_ids]
+    by_id = {s.id: s for s in (await db.scalars(
+        select(NewsStory).where(NewsStory.id.in_(ids)))).all()}
+    return digest, [by_id[i] for i in ids if i in by_id]

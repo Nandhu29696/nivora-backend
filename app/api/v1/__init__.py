@@ -1,0 +1,28 @@
+from fastapi import APIRouter
+
+from app.api.v1 import (
+    agents,
+    approvals,
+    auth,
+    email,
+    integrations,
+    me,
+    news,
+    notifications,
+    tasks,
+    travel,
+    weather,
+)
+
+router = APIRouter(prefix="/api/v1")
+router.include_router(auth.router)
+router.include_router(me.router)
+router.include_router(agents.router)
+router.include_router(tasks.router)
+router.include_router(approvals.router)
+router.include_router(notifications.router)
+router.include_router(integrations.router)
+router.include_router(weather.router)
+router.include_router(email.router)
+router.include_router(news.router)
+router.include_router(travel.router)

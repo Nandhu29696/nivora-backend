@@ -1,0 +1,101 @@
+"""Account controls: export everything Nivora stores about a user, and delete the account.
+
+Export walks every table linked to the user, so new tables are included automatically.
+Secrets never leave the server: any column whose name suggests a hash, token, secret,
+code verifier or ciphertext is left out.
+
+Deleting revokes Google access at Google first, then deletes the user row; every table
+references users with ON DELETE CASCADE, so all of their data goes with it.
+"""
+
+import json
+import uuid
+from datetime import date, datetime, time
+from email.message import EmailMessage
+from typing import Any
+
+import aiosmtplib
+from sqlalchemy import Table, delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.logging import log
+from app.integrations import connections
+from app.models import Base, Connection, User
+from app.models.base import utcnow
+
+_SECRET_MARKERS = ("hash", "token", "secret", "verifier", "cipher", "password")
+_OWNER_COLUMNS = ("owner_user_id", "user_id")
+# Shared, non-personal data (news stories) and server bookkeeping aren't the user's data.
+_SKIP_TABLES = {"news_stories", "job_runs", "alembic_version"}
+
+
+def _is_secret(column: str) -> bool:
+    return any(m in column.lower() for m in _SECRET_MARKERS)
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, datetime | date | time):
+        return value.isoformat()
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    return value
+
+
+def _user_tables() -> list[tuple[Table, str]]:
+    found = []
+    for table in Base.metadata.sorted_tables:
+        if table.name in _SKIP_TABLES or table.name == "users":
+            continue
+        owner = next((c for c in _OWNER_COLUMNS if c in table.c), None)
+        if owner:
+            found.append((table, owner))
+    return found
+
+
+async def export_data(db: AsyncSession, user: User) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "exported_at": utcnow().isoformat(),
+        "account": {"id": str(user.id), "email": user.email,
+                    "display_name": user.display_name, "created_at": _plain(user.created_at)},
+    }
+    for table, owner in _user_tables():
+        rows = (await db.execute(select(table).where(table.c[owner] == user.id))).mappings()
+        data[table.name] = [
+            {k: _plain(v) for k, v in row.items() if not _is_secret(k)} for row in rows
+        ]
+    data["note"] = ("Secrets such as password hashes, sign-in tokens and Google tokens are "
+                    "not included. News stories are public and shared, so only your news "
+                    "preferences and digests are listed.")
+    return data
+
+
+async def email_export(db: AsyncSession, user: User) -> None:
+    """Send the export to the account's email as a JSON attachment."""
+    s = get_settings()
+    payload = json.dumps(await export_data(db, user), indent=2, ensure_ascii=False)
+    msg = EmailMessage()
+    msg["From"] = s.smtp_from
+    msg["To"] = user.email
+    msg["Subject"] = "Your Nivora data"
+    msg.set_content("Attached is a copy of the data Nivora stores for your account, as JSON."
+                    "\n\nIf you didn't ask for this, change your password and sign out of "
+                    "other devices in Settings.\n\n— Nivora")
+    msg.add_attachment(payload.encode(), maintype="application", subtype="json",
+                       filename=f"nivora-export-{utcnow():%Y-%m-%d}.json")
+    await aiosmtplib.send(msg, hostname=s.smtp_host, port=s.smtp_port,
+                          username=s.smtp_username or None, password=s.smtp_password or None,
+                          start_tls=s.smtp_starttls, timeout=20)
+
+
+async def delete_account(db: AsyncSession, user: User) -> None:
+    services = (await db.scalars(select(Connection.service)
+                                 .where(Connection.owner_user_id == user.id))).all()
+    for service in services:
+        # Revokes the grant at Google (best effort) and deletes the stored tokens.
+        await connections.disconnect(db, user.id, service)
+    user_id = str(user.id)
+    # One statement; ON DELETE CASCADE removes every row that belongs to the user.
+    await db.execute(delete(User).where(User.id == user.id))
+    await db.commit()
+    log.info("account_deleted", user_id=user_id, google_connections=len(services))

@@ -1,0 +1,44 @@
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1 import router as v1_router
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.logging import configure_logging
+from app.core.middleware import RequestContextMiddleware
+
+configure_logging()
+settings = get_settings()
+settings.require_safe()  # refuse to start a server with laptop settings
+
+app = FastAPI(
+    title="Nivora AI API",
+    version="0.1.0",
+    docs_url="/docs" if settings.app_env in {"local", "test"} else None,
+    redoc_url=None,
+)
+
+if settings.cors_allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+app.add_middleware(RequestContextMiddleware)  # outermost: wraps CORS and errors
+app.include_router(v1_router)
+
+
+@app.get("/health", tags=["health"])
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/health/db", tags=["health"])
+async def health_db(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    await db.execute(text("SELECT 1"))
+    return {"status": "ok"}

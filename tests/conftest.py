@@ -1,0 +1,89 @@
+"""Test setup.
+
+Tests that touch the database run against TEST_DATABASE_URL (the nivora_test database) and are
+skipped with a clear reason when it is not reachable. Pure unit tests always run.
+"""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+os.environ.setdefault("APP_ENV", "local")
+os.environ.setdefault("AUTH_DEV_LOGIN_ENABLED", "true")
+os.environ.setdefault("JWT_SIGNING_KEY", "test-signing-key-that-is-long-enough")
+os.environ.setdefault("GOOGLE_WEB_CLIENT_ID", "test-client.apps.googleusercontent.com")
+os.environ.setdefault("GOOGLE_WEB_CLIENT_SECRET", "test-client-secret")
+# 32 zero bytes, url-safe base64 — test-only key
+os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+
+from app.core import ratelimit  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
+from app.core.database import get_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import Base  # noqa: E402
+
+TEST_DB_URL = get_settings().test_database_url
+
+
+async def _prepare_schema(url: str) -> None:
+    engine = create_async_engine(url, poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    await engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def database_url() -> str:
+    if not TEST_DB_URL:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    try:
+        asyncio.run(_prepare_schema(TEST_DB_URL))
+    except (OSError, Exception) as exc:  # noqa: BLE001 - any connection failure means skip
+        pytest.skip(f"Test database not reachable ({type(exc).__name__}). "
+                    "Start it with: docker compose -f infra/docker-compose.yml up -d postgres")
+    return TEST_DB_URL
+
+
+@pytest.fixture
+async def db_session_factory(database_url: str) -> AsyncIterator[async_sessionmaker]:
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    async with engine.begin() as conn:
+        # DELETE is far faster than TRUNCATE for a handful of rows; children go first.
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture
+async def client(db_session_factory: async_sessionmaker) -> AsyncIterator[AsyncClient]:
+    async def _override() -> AsyncIterator[AsyncSession]:
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def plain_client() -> AsyncIterator[AsyncClient]:
+    """A client for endpoints that never touch the database."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits() -> None:
+    """Every test starts with empty rate-limit counters (they're per process)."""
+    ratelimit.reset()

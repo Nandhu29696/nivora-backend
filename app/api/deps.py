@@ -1,0 +1,47 @@
+import uuid
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.security import TokenError, decode_access_token
+from app.models import AuthSession, User
+
+_bearer = HTTPBearer(auto_error=False)
+
+_UNAUTHORIZED = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED,
+    detail="Sign in to continue",
+    headers={"WWW-Authenticate": "Bearer"},
+)
+
+
+@dataclass
+class CurrentUser:
+    user: User
+    session: AuthSession
+
+
+async def get_current_user(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: AsyncSession = Depends(get_db),
+) -> CurrentUser:
+    if creds is None:
+        raise _UNAUTHORIZED
+    try:
+        claims = decode_access_token(creds.credentials)
+        user_id = uuid.UUID(claims["sub"])
+        session_id = uuid.UUID(claims["sid"])
+    except (TokenError, ValueError, KeyError):
+        raise _UNAUTHORIZED from None
+
+    session = await db.get(AuthSession, session_id)
+    # A revoked session ends access immediately, not only at access-token expiry.
+    if session is None or session.revoked_at is not None or session.user_id != user_id:
+        raise _UNAUTHORIZED
+    user = await db.get(User, user_id)
+    if user is None or user.status != "active":
+        raise _UNAUTHORIZED
+    return CurrentUser(user=user, session=session)

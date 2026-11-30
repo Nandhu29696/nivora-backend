@@ -1,0 +1,206 @@
+"""Phase 5 hardening: rate limits, headers, safe errors, production checks, data export and
+account deletion."""
+
+import json
+from email.message import EmailMessage
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import func, select
+
+from app.core import ratelimit
+from app.core.config import Settings
+from app.core.database import get_db
+from app.main import app
+from app.models import Connection, Task, User
+from app.services import account
+
+PASSWORD = "correct-horse-42"
+
+
+async def _register(client: AsyncClient, email: str = "sam@example.com") -> dict:
+    res = await client.post("/api/v1/auth/register", json={
+        "email": email, "password": PASSWORD, "display_name": "Sam"})
+    assert res.status_code == 201, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}",
+            "refresh": res.json()["refresh_token"]}
+
+
+def _h(tokens: dict) -> dict:
+    return {"Authorization": tokens["Authorization"]}
+
+
+# ---------- rate limits ----------
+
+def test_sliding_window() -> None:
+    for i in range(3):
+        assert ratelimit.check("t", "1.2.3.4", 3, 60, now=100.0 + i) is None
+    retry = ratelimit.check("t", "1.2.3.4", 3, 60, now=105.0)
+    assert retry is not None and 55 <= retry <= 57
+    assert ratelimit.check("t", "5.6.7.8", 3, 60, now=105.0) is None  # other clients unaffected
+    assert ratelimit.check("t", "1.2.3.4", 3, 60, now=161.0) is None  # window moved on
+
+
+async def test_login_is_rate_limited_per_client(client: AsyncClient) -> None:
+    for i in range(10):
+        res = await client.post("/api/v1/auth/login",
+                                json={"email": f"nobody{i}@example.com", "password": "x" * 10})
+        assert res.status_code == 401
+    res = await client.post("/api/v1/auth/login",
+                            json={"email": "nobody@example.com", "password": "x" * 10})
+    assert res.status_code == 429 and int(res.headers["retry-after"]) >= 1
+
+
+async def test_registration_is_rate_limited(client: AsyncClient) -> None:
+    for i in range(5):
+        await _register(client, f"user{i}@example.com")
+    res = await client.post("/api/v1/auth/register", json={
+        "email": "user9@example.com", "password": PASSWORD, "display_name": "x"})
+    assert res.status_code == 429
+
+
+# ---------- headers and errors ----------
+
+async def test_security_headers_and_request_id(client: AsyncClient) -> None:
+    res = await client.get("/api/v1/me", headers={"X-Request-ID": "abc12345-req"})
+    assert res.status_code == 401
+    assert res.headers["x-request-id"] == "abc12345-req"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["cache-control"] == "no-store"
+    assert "default-src 'none'" in res.headers["content-security-policy"]
+    bad = await client.get("/health", headers={"X-Request-ID": "<script>"})
+    assert bad.headers["x-request-id"] != "<script>" and len(bad.headers["x-request-id"]) == 32
+
+
+async def test_unhandled_error_is_generic(client: AsyncClient) -> None:
+    async def broken():  # noqa: ANN202
+        raise RuntimeError("database password is hunter2")
+        yield
+
+    app.dependency_overrides[get_db] = broken
+    res = await client.get("/health/db")
+    assert res.status_code == 500
+    body = res.json()
+    assert body["detail"] == "Something went wrong. Try again."
+    assert body["request_id"] == res.headers["x-request-id"]
+    assert "hunter2" not in res.text
+
+
+def test_production_settings_are_checked() -> None:
+    unsafe = Settings(_env_file=None, app_env="production", auth_dev_login_enabled=True,
+                      cors_allowed_origins=["*"], llm_base_url="http://model.local",
+                      jwt_signing_key="change_me_to_a_long_random_value",
+                      token_encryption_key="")
+    problems = " ".join(unsafe.production_problems())
+    for name in ("JWT_SIGNING_KEY", "TOKEN_ENCRYPTION_KEY", "AUTH_DEV_LOGIN_ENABLED",
+                 "CORS_ALLOWED_ORIGINS", "DATABASE_URL", "GOOGLE_INTEGRATION_REDIRECT_URI",
+                 "LLM_BASE_URL"):
+        assert name in problems
+    with pytest.raises(RuntimeError):
+        unsafe.require_safe()
+    safe = Settings(
+        _env_file=None, app_env="production", jwt_signing_key="k" * 48,
+        auth_dev_login_enabled=False,
+        token_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        database_url="postgresql+asyncpg://app:s3cret@db/nivora",
+        google_integration_redirect_uri="https://api.example.com/api/v1/integrations/google/callback")
+    assert safe.production_problems() == []
+    assert Settings(_env_file=None, app_env="local").production_problems() == []
+
+
+# ---------- account ----------
+
+async def test_account_methods(client: AsyncClient) -> None:
+    t = await _register(client)
+    acct = (await client.get("/api/v1/me/account", headers=_h(t))).json()
+    assert acct["sign_in_methods"] == ["password"] and acct["has_password"] is True
+    dev = await client.post("/api/v1/auth/dev-login", json={"email": "dev@example.com"})
+    h = {"Authorization": f"Bearer {dev.json()['access_token']}"}
+    acct = (await client.get("/api/v1/me/account", headers=h)).json()
+    assert acct["sign_in_methods"] == ["dev"] and acct["has_password"] is False
+
+
+async def test_export_has_my_data_and_no_secrets(client: AsyncClient) -> None:
+    t = await _register(client)
+    await client.post("/api/v1/tasks", headers=_h(t), json={"title": "Renew passport"})
+    await client.post("/api/v1/devices", headers=_h(t),
+                      json={"expo_push_token": "ExponentPushToken[abc123]", "platform": "android"})
+    other = await _register(client, "other@example.com")
+    await client.post("/api/v1/tasks", headers=_h(other), json={"title": "Other person's task"})
+
+    res = await client.get("/api/v1/me/export", headers=_h(t))
+    assert res.status_code == 200
+    data = res.json()
+    text = json.dumps(data)
+    assert data["account"]["email"] == "sam@example.com"
+    assert [x["title"] for x in data["tasks"]] == ["Renew passport"]
+    assert "Other person" not in text
+    assert data["auth_sessions"] and data["password_credentials"]
+    assert "ExponentPushToken" not in text and "argon2" not in text
+    keys = {k for rows in data.values() if isinstance(rows, list) for row in rows for k in row}
+    assert not any(m in k for k in keys for m in ("hash", "token", "secret", "cipher"))
+    assert "news_stories" not in data
+
+
+async def test_email_export(client: AsyncClient, monkeypatch) -> None:
+    sent: list[EmailMessage] = []
+
+    async def fake_send(msg, **_):  # noqa: ANN001, ANN003, ANN202
+        sent.append(msg)
+
+    monkeypatch.setattr(account.aiosmtplib, "send", fake_send)
+    t = await _register(client)
+    res = await client.post("/api/v1/me/export/email", headers=_h(t))
+    assert res.status_code == 202 and res.json()["sent_to"] == "sam@example.com"
+    [msg] = sent
+    assert msg["To"] == "sam@example.com"
+    [attachment] = list(msg.iter_attachments())
+    assert attachment.get_filename().startswith("nivora-export-")
+    assert json.loads(attachment.get_content())["account"]["email"] == "sam@example.com"
+
+
+async def test_delete_account_needs_confirmation_and_removes_everything(
+        client: AsyncClient, db_session_factory, monkeypatch) -> None:
+    disconnected: list[str] = []
+
+    async def fake_disconnect(db, user_id, service):  # noqa: ANN001, ANN202
+        disconnected.append(service)
+        conn = await db.scalar(select(Connection).where(Connection.owner_user_id == user_id,
+                                                        Connection.service == service))
+        await db.delete(conn)
+        await db.commit()
+        return True
+
+    monkeypatch.setattr(account.connections, "disconnect", fake_disconnect)
+    t = await _register(client)
+    keep = await _register(client, "keep@example.com")
+    await client.post("/api/v1/tasks", headers=_h(t), json={"title": "Mine"})
+    await client.post("/api/v1/tasks", headers=_h(keep), json={"title": "Theirs"})
+    me = (await client.get("/api/v1/me", headers=_h(t))).json()
+    async with db_session_factory() as db:
+        db.add(Connection(owner_user_id=me["id"], provider="google", service="gmail",
+                          token_ciphertext="x"))
+        await db.commit()
+
+    url = "/api/v1/me/delete"
+    assert (await client.post(url, headers=_h(t), json={"confirm_email": "wrong@example.com",
+                                                         "password": PASSWORD})).status_code == 422
+    assert (await client.post(url, headers=_h(t), json={"confirm_email": "sam@example.com"})
+            ).status_code == 403
+    assert (await client.post(url, headers=_h(t), json={"confirm_email": "SAM@example.com",
+                                                         "password": "wrong-password-1"})
+            ).status_code == 403
+    res = await client.post(url, headers=_h(t), json={"confirm_email": "SAM@example.com",
+                                                      "password": PASSWORD})
+    assert res.status_code == 204
+    assert disconnected == ["gmail"]
+
+    async with db_session_factory() as db:
+        assert await db.scalar(select(func.count()).select_from(User)) == 1
+        assert [x.title for x in (await db.scalars(select(Task))).all()] == ["Theirs"]
+    assert (await client.get("/api/v1/me", headers=_h(t))).status_code == 401
+    refresh = await client.post("/api/v1/auth/refresh", json={"refresh_token": t["refresh"]})
+    assert refresh.status_code == 401
+    # The email is free again.
+    await _register(client, "sam@example.com")

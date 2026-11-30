@@ -1,0 +1,106 @@
+from datetime import datetime
+from typing import Any
+
+import aiosmtplib
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import CurrentUser, get_current_user
+from app.auth import passwords
+from app.core.database import get_db
+from app.core.ratelimit import rate_limit
+from app.models import OAuthIdentity, Profile
+from app.schemas.auth import UserOut
+from app.schemas.phase1 import MeUpdate
+from app.services import account
+from app.services.timeutil import is_valid_zone
+
+router = APIRouter(tags=["me"])
+
+
+class AccountOut(BaseModel):
+    email: str
+    created_at: datetime
+    sign_in_methods: list[str]  # "google", "password", "dev"
+    has_password: bool
+
+
+class DeleteRequest(BaseModel):
+    confirm_email: str = Field(min_length=3, max_length=320)
+    password: str | None = Field(default=None, max_length=128)
+
+
+@router.get("/me", response_model=UserOut)
+async def read_me(
+    current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> UserOut:
+    await db.refresh(current.user, ["profile"])
+    return UserOut.model_validate(current.user)
+
+
+@router.patch("/me", response_model=UserOut)
+async def update_me(
+    body: MeUpdate,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    """The app sends the phone's time zone so 'today' and quiet hours use local time."""
+    if body.display_name is not None:
+        current.user.display_name = body.display_name
+    if body.timezone is not None:
+        if not is_valid_zone(body.timezone):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown time zone")
+        profile = await db.get(Profile, current.user.id)
+        if profile is None:
+            profile = Profile(user_id=current.user.id)
+            db.add(profile)
+        profile.timezone = body.timezone
+    await db.commit()
+    await db.refresh(current.user, ["profile"])
+    return UserOut.model_validate(current.user)
+
+
+@router.get("/me/account", response_model=AccountOut)
+async def read_account(current: CurrentUser = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)) -> AccountOut:
+    methods = (await db.scalars(select(OAuthIdentity.provider)
+                                .where(OAuthIdentity.user_id == current.user.id))).all()
+    return AccountOut(email=current.user.email, created_at=current.user.created_at,
+                      sign_in_methods=sorted(set(methods)),
+                      has_password=await passwords.has_password(db, current.user.id))
+
+
+@router.get("/me/export", dependencies=[Depends(rate_limit("export", 5, 3600))])
+async def export(current: CurrentUser = Depends(get_current_user),
+                 db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Everything Nivora stores about you, as JSON. Secrets are left out."""
+    return await account.export_data(db, current.user)
+
+
+@router.post("/me/export/email", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(rate_limit("export_email", 3, 3600))])
+async def email_export(current: CurrentUser = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    try:
+        await account.email_export(db, current.user)
+    except (aiosmtplib.SMTPException, OSError) as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                            "Couldn't send the email right now. Try again later.") from exc
+    return {"sent_to": current.user.email}
+
+
+@router.post("/me/delete", status_code=status.HTTP_204_NO_CONTENT,
+             dependencies=[Depends(rate_limit("delete_account", 5, 600))])
+async def delete_me(body: DeleteRequest, current: CurrentUser = Depends(get_current_user),
+                    db: AsyncSession = Depends(get_db)) -> None:
+    """Permanently delete the account and all its data. Revokes Google access first."""
+    if body.confirm_email.strip().lower() != current.user.email.lower():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "Type your account email to confirm")
+    if await passwords.has_password(db, current.user.id):
+        if not body.password or not await passwords.verify_current(db, current.user,
+                                                                   body.password):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Password is incorrect")
+    await account.delete_account(db, current.user)
