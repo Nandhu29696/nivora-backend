@@ -95,13 +95,13 @@ def test_production_settings_are_checked() -> None:
     problems = " ".join(unsafe.production_problems())
     for name in ("JWT_SIGNING_KEY", "TOKEN_ENCRYPTION_KEY", "AUTH_DEV_LOGIN_ENABLED",
                  "CORS_ALLOWED_ORIGINS", "DATABASE_URL", "GOOGLE_INTEGRATION_REDIRECT_URI",
-                 "LLM_BASE_URL"):
+                 "LLM_BASE_URL", "SMTP_HOST"):
         assert name in problems
     with pytest.raises(RuntimeError):
         unsafe.require_safe()
     safe = Settings(
         _env_file=None, app_env="production", jwt_signing_key="k" * 48,
-        auth_dev_login_enabled=False,
+        auth_dev_login_enabled=False, smtp_host="smtp.example.com",
         token_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         database_url="postgresql+asyncpg://app:s3cret@db/nivora",
         google_integration_redirect_uri="https://api.example.com/api/v1/integrations/google/callback")

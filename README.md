@@ -28,6 +28,7 @@ app/          FastAPI API, auth, supervisor, agents and worker (Python 3.12, uv)
 migrations/   Alembic database migrations
 tests/        pytest suite (needs the local PostgreSQL test database)
 infra/        Docker Compose for PostgreSQL 16 and Mailpit
+deploy/       Production stack for one server: Caddy (HTTPS), API, worker, PostgreSQL, backups
 docs/         Privacy policy draft and launch checklist
 .github/      CI: lint, migrations, tests, dependency audit
 ```
@@ -184,6 +185,27 @@ While the Google project is in **Testing**, only listed test users can connect, 
 4. In the app: **Alerts → WhatsApp**, enter your number in international format, then type the code you receive.
 
 Meta requires business verification before messaging numbers outside your test list, and each user must opt in, which the code step records.
+
+## Deploy to a server
+
+[docs/deploy.md](docs/deploy.md) takes a fresh Ubuntu server to a running HTTPS API in about 15 minutes:
+
+```bash
+deploy/scripts/init-env.sh api.example.com        # writes deploy/.env.production with random secrets
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production up -d --build
+```
+
+It runs Caddy (automatic Let's Encrypt HTTPS), the API, the worker, PostgreSQL with a least-privilege app role, migrations on every start, and nightly backups. `deploy/scripts/update.sh` deploys new code after a backup, and `deploy/scripts/restore.sh` restores one.
+
+## Check the model gateway
+
+After setting `LLM_*` in `.env`:
+
+```bash
+uv run python -m app.check_llm
+```
+
+It sends one made-up request and reports whether the reply matched the expected format, without printing the key or any user data.
 
 ## Database tasks
 

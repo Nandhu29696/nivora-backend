@@ -15,16 +15,16 @@ What's done in code, and what needs you, before Nivora goes to real users.
 - Unneeded Android biometric permissions are blocked.
 - CI audits Python and npm dependencies.
 
+- Production deployment for one server (`deploy/`, guide in `docs/deploy.md`): Caddy with automatic HTTPS, migrations before start, a least-privilege database role, nightly backups, and scripts to update and restore. Tested end to end with Docker.
+
 ## Needs you
 
 **Hosting and secrets**
 
-- [ ] Host PostgreSQL 16 with automated backups and a tested restore.
-- [ ] Run the API behind HTTPS. If it sits behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` so rate limits see real client IPs.
+- [ ] Rent a server and point a domain at it, then follow `docs/deploy.md`. PostgreSQL, HTTPS and nightly backups are included.
+- [ ] Copy `deploy/backups` off the server (for example with rclone) and test a restore.
 - [ ] Run several API processes? Each keeps its own rate-limit counts, so also add limits at the proxy.
-- [ ] Generate new production values for `JWT_SIGNING_KEY` and `TOKEN_ENCRYPTION_KEY`, plus database passwords, and keep them in a secret manager, not `.env` files.
-- [ ] Set `APP_ENV=production` and run `alembic upgrade head` with the migration role.
-- [ ] Run at least one worker (`python -m app.worker`).
+- [ ] Run `deploy/scripts/init-env.sh` (random keys and passwords) and save `deploy/.env.production` in your password manager.
 - [ ] Use a real SMTP provider with SPF, DKIM and DMARC set up for your sending domain.
 
 **Google**

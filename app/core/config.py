@@ -141,6 +141,8 @@ class Settings(BaseSettings):
             problems.append("GOOGLE_INTEGRATION_REDIRECT_URI must use https")
         if self.llm_base_url and not self.llm_base_url.startswith("https://"):
             problems.append("LLM_BASE_URL must use https")
+        if self.smtp_host in {"", "127.0.0.1", "localhost"}:
+            problems.append("SMTP_HOST must point at your email provider")
         if not self.rate_limit_enabled:
             problems.append("RATE_LIMIT_ENABLED must be true")
         if any(p.startswith(("http:", "exp:")) for p in self.integration_return_prefixes):
