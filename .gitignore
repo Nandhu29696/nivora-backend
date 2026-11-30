@@ -28,3 +28,6 @@ backups/
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# Database backups contain personal data: keep them out of git
+*.backup
