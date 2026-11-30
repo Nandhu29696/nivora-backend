@@ -1,8 +1,9 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # The repository root (this backend folder); .env lives here.
@@ -20,9 +21,35 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "test", "staging", "production"] = "local"
 
-    database_url: str = "postgresql+asyncpg://nivora_app:change_me_app@localhost:5432/nivora_db"
+    # Database: set the POSTGRES_* parts (the usual way), or a full DATABASE_URL, which wins.
+    postgres_db: str = "nivora_app"
+    postgres_user: str = "postgres"
+    postgres_password: str = ""
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    # Tests drop every table in this database, so it must differ from POSTGRES_DB.
+    postgres_test_db: str = "nivora_test"
+    database_url: str = ""
     migration_database_url: str | None = None
     test_database_url: str | None = None
+
+    def _postgres_url(self, database: str) -> str:
+        # asyncpg tries IPv6 first for "localhost", which is slow on Windows; use IPv4.
+        host = "127.0.0.1" if self.postgres_host == "localhost" else self.postgres_host
+        auth = quote(self.postgres_user, safe="")
+        if self.postgres_password:
+            auth += ":" + quote(self.postgres_password, safe="")
+        return f"postgresql+asyncpg://{auth}@{host}:{self.postgres_port}/{quote(database, safe='')}"
+
+    @model_validator(mode="after")
+    def _database_urls(self) -> "Settings":
+        if not self.database_url:
+            self.database_url = self._postgres_url(self.postgres_db)
+        if self.test_database_url is None and self.postgres_test_db != self.postgres_db:
+            self.test_database_url = self._postgres_url(self.postgres_test_db)
+        if self.test_database_url and self.test_database_url == self.database_url:
+            self.test_database_url = None  # never let the test suite wipe the app database
+        return self
 
     google_web_client_id: str = ""
     google_web_client_secret: str = ""
@@ -137,6 +164,9 @@ class Settings(BaseSettings):
             problems.append("CORS_ALLOWED_ORIGINS must list origins, not *")
         if "change_me" in self.database_url:
             problems.append("DATABASE_URL still uses the example password")
+        built = self.database_url == self._postgres_url(self.postgres_db)
+        if built and len(self.postgres_password) < 12:
+            problems.append("POSTGRES_PASSWORD must be a strong password (12+ characters)")
         if not self.google_integration_redirect_uri.startswith("https://"):
             problems.append("GOOGLE_INTEGRATION_REDIRECT_URI must use https")
         if self.llm_base_url and not self.llm_base_url.startswith("https://"):

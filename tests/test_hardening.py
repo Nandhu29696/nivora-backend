@@ -91,7 +91,8 @@ def test_production_settings_are_checked() -> None:
     unsafe = Settings(_env_file=None, app_env="production", auth_dev_login_enabled=True,
                       cors_allowed_origins=["*"], llm_base_url="http://model.local",
                       jwt_signing_key="change_me_to_a_long_random_value",
-                      token_encryption_key="")
+                      token_encryption_key="",
+                      database_url="postgresql+asyncpg://nivora_app:change_me_app@db/nivora")
     problems = " ".join(unsafe.production_problems())
     for name in ("JWT_SIGNING_KEY", "TOKEN_ENCRYPTION_KEY", "AUTH_DEV_LOGIN_ENABLED",
                  "CORS_ALLOWED_ORIGINS", "DATABASE_URL", "GOOGLE_INTEGRATION_REDIRECT_URI",
@@ -99,6 +100,9 @@ def test_production_settings_are_checked() -> None:
         assert name in problems
     with pytest.raises(RuntimeError):
         unsafe.require_safe()
+    weak_db = Settings(_env_file=None, app_env="production", database_url="",
+                       postgres_password="1234")
+    assert "POSTGRES_PASSWORD" in " ".join(weak_db.production_problems())
     safe = Settings(
         _env_file=None, app_env="production", jwt_signing_key="k" * 48,
         auth_dev_login_enabled=False, smtp_host="smtp.example.com",

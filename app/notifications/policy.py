@@ -13,6 +13,7 @@ DEFAULT_ROUTING: dict[str, list[str]] = {
     "email": ["push"],
     "news": ["email"],
     "travel": ["push"],
+    "brief": ["push", "email"],
 }
 
 

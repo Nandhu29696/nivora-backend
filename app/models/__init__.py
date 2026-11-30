@@ -9,6 +9,7 @@ from app.models.phase2 import (
 )
 from app.models.phase3 import JobRun, NewsDigest, NewsPreference, NewsStory
 from app.models.phase4 import Trip
+from app.models.phase7 import AssistantSettings, DailyBrief, StandingRule
 from app.models.tasks import (
     ActionExecution,
     Approval,
@@ -29,11 +30,13 @@ from app.models.user import (
 
 __all__ = [
     "ActionExecution",
+    "AssistantSettings",
     "Approval",
     "AuditLog",
     "AuthSession",
     "Base",
     "Connection",
+    "DailyBrief",
     "Device",
     "EmailMessage",
     "EmailSyncState",
@@ -50,6 +53,7 @@ __all__ = [
     "Profile",
     "Reminder",
     "SavedPlace",
+    "StandingRule",
     "Task",
     "Trip",
     "User",

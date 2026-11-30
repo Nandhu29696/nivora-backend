@@ -100,6 +100,16 @@ docs/         Privacy policy draft and launch checklist
 - Accessibility pass, EAS build profiles (in nivora-mobile), and Python and npm dependency audits in CI.
 - `docs/privacy-policy.md` (a draft to review) and `docs/launch-checklist.md` (what's left that needs you: hosting, Google verification, store listings).
 
+**Phase 7: morning brief and standing rules**
+
+- Morning brief: one message at your chosen local time (07:00 by default) combining all six agents: tasks due and calendar events, the weather and any warnings, email that needs a reply, top news, a trip in the next 14 days, and actions waiting for approval. It's built without a model. A failing source (for example Google being down) is left out instead of stopping the brief. Sent once a day, and skipped if the worker is more than 3 hours late. "Send me one now" in the app delivers straight away, even in quiet hours. Choose its channels under Alerts → What goes where (push and email by default).
+- Standing rules, which only ever send you alerts:
+  - recurring reminders ("every Friday at 17:00 remind me to plan the weekend");
+  - weather watches, checked the evening before ("tell me if rain is forecast on Mondays and Wednesdays"; rain, snow, frost, heat or storm);
+  - email watches ("tell me when email from my landlord arrives"; needs Gmail).
+- Rules are typed in plain English. The model gateway turns the text into a draft when one is set up, with the text treated as untrusted; otherwise a built-in phrase parser does. The app shows what Nivora understood, and nothing is saved until you confirm. Up to 20 rules per account.
+- API: `/api/v1/assistant/brief`, `/brief/now`, `/brief/settings`, `/rules`, `/rules/parse`. Worker jobs `rules` and `brief`.
+
 ## Run it locally
 
 You need Docker Desktop and [uv](https://docs.astral.sh/uv/). All commands run from this folder.
@@ -110,12 +120,16 @@ You need Docker Desktop and [uv](https://docs.astral.sh/uv/). All commands run f
 cp .env.example .env          # PowerShell: Copy-Item .env.example .env
 ```
 
-Change the passwords and `JWT_SIGNING_KEY` in `.env`. If another PostgreSQL already uses port 5432, set `POSTGRES_PORT=5433` and change `5432` to `5433` in the three database URLs.
+Change the passwords and `JWT_SIGNING_KEY` in `.env`, and set the database parts: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST` and `POSTGRES_PORT`. The app builds its connection from them. Tests use `POSTGRES_TEST_DB` (default `nivora_test`) on the same server; create that database once, and keep it separate from `POSTGRES_DB`, because tests empty it.
 
-### 2. Start the database and the local mail catcher
+You can use your own PostgreSQL 16 or later (create the database, then step 3), or the Docker one in step 2.
+
+### 2. Start the local mail catcher (and, optionally, the Docker database)
 
 ```bash
-docker compose -f infra/docker-compose.yml --env-file .env up -d postgres mailpit
+docker compose -f infra/docker-compose.yml --env-file .env up -d mailpit
+# Only if you use the Docker database (then POSTGRES_USER=nivora_admin, POSTGRES_DB=nivora_db):
+docker compose -f infra/docker-compose.yml --env-file .env up -d postgres
 ```
 
 Every email Nivora sends locally lands in Mailpit: http://localhost:8025.

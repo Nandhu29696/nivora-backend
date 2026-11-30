@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     agents,
     approvals,
+    assistant,
     auth,
     email,
     integrations,
@@ -26,3 +27,4 @@ router.include_router(weather.router)
 router.include_router(email.router)
 router.include_router(news.router)
 router.include_router(travel.router)
+router.include_router(assistant.router)

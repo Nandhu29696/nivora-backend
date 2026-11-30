@@ -16,6 +16,8 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assistant.brief import briefs_due
+from app.assistant.rules import rules_due
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.logging import configure_logging, log
@@ -79,6 +81,8 @@ async def tick() -> dict[str, int]:
         "news_stories_updated": await _job("news_refresh", refresh_job),
         "news_digests": await _job("news_digest", digests_due),
         "travel_alerts": await _job("travel", check_trips),
+        "rules_fired": await _job("rules", rules_due),
+        "briefs_sent": await _job("brief", briefs_due),
         "notifications_processed": await _job("deliver", deliver_due_notifications),
     }
 
