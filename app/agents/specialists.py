@@ -1,4 +1,4 @@
-"""The six Nivora agents.
+"""The six Personal AI Agent agents.
 
 Live: Task, Notification (1), Weather, Email (2), News + WhatsApp (3), Travel (4).
 Agents only read and propose; anything that changes state outside a draft

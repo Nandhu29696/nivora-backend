@@ -1,29 +1,29 @@
-name: nivora
+name: personal-ai-agent
 
 services:
   postgres:
     image: pgvector/pgvector:pg16   # PostgreSQL 16 with pgvector available
-    container_name: nivora-postgres
+    container_name: personal-ai-agent-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: nivora_db
-      POSTGRES_USER: nivora_admin
+      POSTGRES_DB: personal_ai_agent_db
+      POSTGRES_USER: personal_ai_agent_admin
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      NIVORA_APP_PASSWORD: ${NIVORA_APP_PASSWORD:?set NIVORA_APP_PASSWORD in .env}
+      PERSONAL_AI_AGENT_APP_PASSWORD: ${PERSONAL_AI_AGENT_APP_PASSWORD:?set PERSONAL_AI_AGENT_APP_PASSWORD in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"   # localhost only
     volumes:
-      - nivora_pgdata:/var/lib/postgresql/data
+      - personal_ai_agent_pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nivora_admin -d nivora_db"]
+      test: ["CMD-SHELL", "pg_isready -U personal_ai_agent_admin -d personal_ai_agent_db"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   mailpit:                           # catches every email locally; inbox at http://localhost:8025
     image: axllent/mailpit:v1.21
-    container_name: nivora-mailpit
+    container_name: personal-ai-agent-mailpit
     restart: unless-stopped
     ports:
       - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
@@ -31,10 +31,10 @@ services:
 
   redis:                             # needed from Phase 2 (durable jobs)
     image: redis:7-alpine
-    container_name: nivora-redis
+    container_name: personal-ai-agent-redis
     profiles: ["queue"]
     ports:
       - "127.0.0.1:6379:6379"
 
 volumes:
-  nivora_pgdata:
+  personal_ai_agent_pgdata:

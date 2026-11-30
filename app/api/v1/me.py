@@ -75,7 +75,7 @@ async def read_account(current: CurrentUser = Depends(get_current_user),
 @router.get("/me/export", dependencies=[Depends(rate_limit("export", 5, 3600))])
 async def export(current: CurrentUser = Depends(get_current_user),
                  db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    """Everything Nivora stores about you, as JSON. Secrets are left out."""
+    """Everything Personal AI Agent stores about you, as JSON. Secrets are left out."""
     return await account.export_data(db, current.user)
 
 

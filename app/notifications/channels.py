@@ -36,7 +36,7 @@ class EmailChannel:
         msg["From"] = s.smtp_from
         msg["To"] = user.email
         msg["Subject"] = n.title
-        msg.set_content(f"{n.body}\n\n— Nivora")
+        msg.set_content(f"{n.body}\n\n— Personal AI Agent")
         try:
             await aiosmtplib.send(
                 msg,

@@ -1,4 +1,4 @@
-# Nivora AI --- Personal AI Assistant Platform
+# Personal AI Agent --- Personal AI Assistant Platform
 
 **Tagline:** Your Personal AI Command Center\
 **Product category:** Multi-agent personal productivity and
@@ -15,7 +15,7 @@ roadmap\
 | Area | Change |
 |---|---|
 | Technology stack | React Native (Expo, TypeScript) replaces Flutter for the mobile app; concrete stack for mobile, backend, data, authentication, AI and tooling (§5.4) |
-| Sign-in | Google OAuth 2.0 / OpenID Connect sign-in with PKCE and Nivora-issued session tokens replaces password-first login (§5.5) |
+| Sign-in | Google OAuth 2.0 / OpenID Connect sign-in with PKCE and app-issued session tokens replaces password-first login (§5.5) |
 | Gmail | Step-by-step Gmail API setup, scope plan, sync model and token storage for the Email Agent (§5.6) |
 | Local database | Full local PostgreSQL setup: Docker Compose, roles, test database, Alembic, backup/restore and Windows notes (§6.1) |
 | Data model | Added identity, session, connection and email-sync tables, with the phase each one arrives in (§6.3) |
@@ -25,7 +25,7 @@ roadmap\
 
 ## 1. Product vision
 
-Nivora AI is a personal AI assistant that helps people manage everyday
+Personal AI Agent is a personal AI assistant that helps people manage everyday
 responsibilities through one conversational interface. It combines
 specialist AI agents for documents, tasks, reminders, email, travel,
 weather, research, news, finance, shopping and learning.
@@ -34,7 +34,7 @@ The user talks to one assistant. A supervisor understands the request,
 selects the relevant specialist agents, combines their results and
 presents a clear response or proposed action.
 
-Nivora is designed around a simple operating loop:
+Personal AI Agent is designed around a simple operating loop:
 
 **Understand → Research → Plan → Ask for approval → Act → Track**
 
@@ -77,7 +77,7 @@ and desktop workflows.
 
 The home screen should bring together:
 
--   **Ask Nivora:** conversational text and, later, voice interaction.
+-   **Ask Personal AI Agent:** conversational text and, later, voice interaction.
 -   **Today's brief:** important tasks, deadlines, calendar items and
     selected updates.
 -   **Upcoming:** reminders, appointments, bills and document deadlines.
@@ -95,7 +95,7 @@ The home screen should bring together:
 3.  It routes the request to one or more specialist agents.
 4.  Agents retrieve only the data and permissions needed for the task.
 5.  The supervisor checks the result, sources, policy and confidence.
-6.  Nivora presents an answer, plan or proposed action.
+6.  Personal AI Agent presents an answer, plan or proposed action.
 7.  The user approves, edits or rejects actions that require approval.
 8.  The system executes approved actions and records the outcome.
 9.  The user can inspect the activity history and undo supported
@@ -103,7 +103,7 @@ The home screen should bring together:
 
 ### 2.3 Product principles
 
-1.  **One assistant, many specialists.** Users interact with Nivora, not
+1.  **One assistant, many specialists.** Users interact with Personal AI Agent, not
     a collection of disconnected bots.
 2.  **Approval before consequential action.** Reading and drafting can
     happen autonomously; external or irreversible actions require
@@ -487,7 +487,7 @@ upgrade deliberately.
 |---|---|---|
 | Framework | React Native (New Architecture) with Expo, TypeScript (strict) | Android first; keep iOS buildable from day one. Pin the current stable Expo SDK at project start |
 | Build workflow | Expo development builds + EAS Build | Native Google sign-in needs a development build; Expo Go is not enough |
-| Navigation | Expo Router (file-based) | Deep links (`nivora://`) for OAuth return and notification taps |
+| Navigation | Expo Router (file-based) | Deep links (`personalaiagent://`) for OAuth return and notification taps |
 | Server state | TanStack Query | Caching, retries, background refetch of API data |
 | Client state | Zustand | Small UI/session state (signed-in user, settings) |
 | HTTP client | axios with interceptors | Attaches access token; refreshes once on 401 |
@@ -560,7 +560,7 @@ only if the desktop experience needs it.
 
 ### 5.5 Authentication — OAuth 2.0 sign-in
 
-Nivora does not store passwords by default. Users sign in with Google
+Personal AI Agent does not store passwords by default. Users sign in with Google
 using OAuth 2.0 / OpenID Connect. The identity layer sits behind a
 provider interface so Sign in with Apple and Microsoft can be added
 later. Plan for Sign in with Apple before an iOS App Store release,
@@ -569,13 +569,13 @@ login option when third-party sign-in is offered.
 
 **Design decisions**
 
-1.  **Google authenticates; Nivora authorises.** The backend verifies
+1.  **Google authenticates; Personal AI Agent authorises.** The backend verifies
     Google's ID token once and then issues its own session tokens.
-    Google tokens are never used as Nivora session tokens.
+    Google tokens are never used as Personal AI Agent session tokens.
 2.  **Sign-in and Gmail access are separate grants.** Sign-in requests
     only `openid email profile`. Gmail scopes are requested later,
     through incremental authorisation, when the user connects email
-    (§5.6). A user can use Nivora without granting mailbox access.
+    (§5.6). A user can use Personal AI Agent without granting mailbox access.
 3.  **Authorization Code + PKCE only.** No implicit flow.
 4.  **Users are identified by `(provider, subject)`**, never by email
     alone. Email is a contact attribute, not an identity key.
@@ -625,7 +625,7 @@ presented again, revoke the whole session family and require sign-in.
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/v1/auth/google` | Exchange a Google ID token (mobile) for a Nivora session |
+| `POST /api/v1/auth/google` | Exchange a Google ID token (mobile) for a Personal AI Agent session |
 | `GET /api/v1/auth/google/start` | Begin the web Authorization Code + PKCE flow |
 | `GET /api/v1/auth/google/callback` | Web callback; creates the session |
 | `POST /api/v1/auth/refresh` | Rotate the refresh token, return a new access token |
@@ -653,20 +653,20 @@ async def verify_google_id_token(raw: str, audience: str) -> dict:
 
 **Google Cloud Console setup (local development)**
 
-1.  Create a Google Cloud project, for example `nivora-dev`. Use separate
+1.  Create a Google Cloud project, for example `personal-ai-agent-dev`. Use separate
     projects for staging and production.
 2.  Open **Google Auth Platform** (OAuth consent screen). Set the
     audience to **External**, keep publishing status **Testing** and add
     your own Google accounts as test users.
 3.  Under data access, add the scopes `openid`, `email` and `profile`.
 4.  Create OAuth client IDs:
-    -   **Web application** — "Nivora backend (dev)". Authorised redirect
+    -   **Web application** — "Personal AI Agent backend (dev)". Authorised redirect
         URIs: `http://localhost:8000/api/v1/auth/google/callback` and
         `http://localhost:8000/api/v1/integrations/google/callback`.
         This client ID is also passed to the mobile app as `webClientId`.
         The client secret goes only into the backend `.env`.
     -   **Android** — package name (the `android.package` value in
-        `app.json`, for example `com.nivora.app`) and the SHA-1 of the
+        `app.json`, for example `com.personalaiagent.app`) and the SHA-1 of the
         signing certificate. For local builds made with
         `npx expo run:android`, read it from the project's debug keystore
         (`cd mobile/android && ./gradlew signingReport`). For EAS builds,
@@ -684,9 +684,9 @@ async def verify_google_id_token(raw: str, audience: str) -> dict:
 // mobile/app.json (excerpt)
 {
   "expo": {
-    "scheme": "nivora",
-    "android": { "package": "com.nivora.app" },
-    "ios": { "bundleIdentifier": "com.nivora.app" },
+    "scheme": "personalaiagent",
+    "android": { "package": "com.personalaiagent.app" },
+    "ios": { "bundleIdentifier": "com.personalaiagent.app" },
     "plugins": [
       "expo-router",
       "expo-secure-store",
@@ -801,7 +801,7 @@ directly.
         `access_type=offline`, `include_granted_scopes=true`,
         `prompt=consent`, PKCE and a `state` bound to the user.
     3.  App opens it with
-        `WebBrowser.openAuthSessionAsync(url, "nivora://integrations/gmail")`
+        `WebBrowser.openAuthSessionAsync(url, "personalaiagent://integrations/gmail")`
         from expo-web-browser, which uses a Custom Tab (Android) or
         ASWebAuthenticationSession (iOS).
     4.  Google redirects to the backend callback; the backend validates
@@ -809,7 +809,7 @@ directly.
     5.  Backend checks which scopes were actually granted, encrypts the
         tokens and saves a `connections` row.
     6.  Backend redirects to the app deep link
-        `nivora://integrations/gmail?status=connected`.
+        `personalaiagent://integrations/gmail?status=connected`.
 
 **Token storage**
 
@@ -892,47 +892,47 @@ Compose and run migrations without any hosted service.
 
 | Item | Value | Purpose |
 |---|---|---|
-| Development database | `nivora_db` | Local app data |
-| Test database | `nivora_test` | Automated tests; recreated freely |
-| Admin / migration role | `nivora_admin` | Owns the schema; runs Alembic |
-| Application role | `nivora_app` | Used by the API at runtime; data access only, no DDL |
+| Development database | `personal_ai_agent_db` | Local app data |
+| Test database | `personal_ai_agent_test` | Automated tests; recreated freely |
+| Admin / migration role | `personal_ai_agent_admin` | Owns the schema; runs Alembic |
+| Application role | `personal_ai_agent_app` | Used by the API at runtime; data access only, no DDL |
 | Extensions | `citext`, `pgcrypto` (now); `vector` (Phase 4) | Case-insensitive email, UUIDs, embeddings |
 
 **`infra/docker-compose.yml`**
 
 ``` yaml
-name: nivora
+name: personal-ai-agent
 
 services:
   postgres:
     image: pgvector/pgvector:pg16   # PostgreSQL 16 with pgvector available
-    container_name: nivora-postgres
+    container_name: personal-ai-agent-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: nivora_db
-      POSTGRES_USER: nivora_admin
+      POSTGRES_DB: personal_ai_agent_db
+      POSTGRES_USER: personal_ai_agent_admin
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      NIVORA_APP_PASSWORD: ${NIVORA_APP_PASSWORD:?set NIVORA_APP_PASSWORD in .env}
+      PERSONAL_AI_AGENT_APP_PASSWORD: ${PERSONAL_AI_AGENT_APP_PASSWORD:?set PERSONAL_AI_AGENT_APP_PASSWORD in .env}
     ports:
       - "127.0.0.1:5432:5432"       # bind to localhost only
     volumes:
-      - nivora_pgdata:/var/lib/postgresql/data
+      - personal_ai_agent_pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nivora_admin -d nivora_db"]
+      test: ["CMD-SHELL", "pg_isready -U personal_ai_agent_admin -d personal_ai_agent_db"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   redis:                             # enabled from Phase 2/3
     image: redis:7-alpine
-    container_name: nivora-redis
+    container_name: personal-ai-agent-redis
     profiles: ["queue"]
     ports:
       - "127.0.0.1:6379:6379"
 
 volumes:
-  nivora_pgdata:
+  personal_ai_agent_pgdata:
 ```
 
 **`infra/postgres/init/01-roles.sh`** (runs only when the data volume is
@@ -943,20 +943,20 @@ first created)
 set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<EOSQL
-CREATE ROLE nivora_app LOGIN PASSWORD '${NIVORA_APP_PASSWORD}';
-CREATE DATABASE nivora_test OWNER nivora_admin;
-GRANT CONNECT ON DATABASE nivora_db, nivora_test TO nivora_app;
+CREATE ROLE personal_ai_agent_app LOGIN PASSWORD '${PERSONAL_AI_AGENT_APP_PASSWORD}';
+CREATE DATABASE personal_ai_agent_test OWNER personal_ai_agent_admin;
+GRANT CONNECT ON DATABASE personal_ai_agent_db, personal_ai_agent_test TO personal_ai_agent_app;
 EOSQL
 
-for db in nivora_db nivora_test; do
+for db in personal_ai_agent_db personal_ai_agent_test; do
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$db" <<EOSQL
 CREATE EXTENSION IF NOT EXISTS citext;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-GRANT USAGE ON SCHEMA public TO nivora_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE nivora_admin IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nivora_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE nivora_admin IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO nivora_app;
+GRANT USAGE ON SCHEMA public TO personal_ai_agent_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE personal_ai_agent_admin IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO personal_ai_agent_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE personal_ai_agent_admin IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO personal_ai_agent_app;
 EOSQL
 done
 ```
@@ -972,10 +972,10 @@ API_BASE_URL=http://localhost:8000
 
 # PostgreSQL
 POSTGRES_PASSWORD=change_me_admin
-NIVORA_APP_PASSWORD=change_me_app
-DATABASE_URL=postgresql+asyncpg://nivora_app:change_me_app@127.0.0.1:5432/nivora_db
-MIGRATION_DATABASE_URL=postgresql+asyncpg://nivora_admin:change_me_admin@127.0.0.1:5432/nivora_db
-TEST_DATABASE_URL=postgresql+asyncpg://nivora_admin:change_me_admin@127.0.0.1:5432/nivora_test
+PERSONAL_AI_AGENT_APP_PASSWORD=change_me_app
+DATABASE_URL=postgresql+asyncpg://personal_ai_agent_app:change_me_app@127.0.0.1:5432/personal_ai_agent_db
+MIGRATION_DATABASE_URL=postgresql+asyncpg://personal_ai_agent_admin:change_me_admin@127.0.0.1:5432/personal_ai_agent_db
+TEST_DATABASE_URL=postgresql+asyncpg://personal_ai_agent_admin:change_me_admin@127.0.0.1:5432/personal_ai_agent_test
 
 # Files
 FILE_STORAGE_ROOT=./var/files
@@ -1008,7 +1008,7 @@ docker compose -f infra/docker-compose.yml --env-file .env up -d postgres
 docker compose -f infra/docker-compose.yml ps        # wait for "healthy"
 
 # 3. Check roles and databases
-docker exec -it nivora-postgres psql -U nivora_admin -d nivora_db -c "\du" -c "\l"
+docker exec -it personal-ai-agent-postgres psql -U personal_ai_agent_admin -d personal_ai_agent_db -c "\du" -c "\l"
 
 # 4. Install backend dependencies and apply migrations
 cd backend
@@ -1058,12 +1058,12 @@ async def get_db() -> AsyncSession:
 
 ``` bash
 # Backup
-docker exec nivora-postgres pg_dump -U nivora_admin -d nivora_db -Fc -f /tmp/nivora.dump
-docker cp nivora-postgres:/tmp/nivora.dump ./backups/nivora_$(date +%Y%m%d).dump
+docker exec personal-ai-agent-postgres pg_dump -U personal_ai_agent_admin -d personal_ai_agent_db -Fc -f /tmp/personal-ai-agent.dump
+docker cp personal-ai-agent-postgres:/tmp/personal-ai-agent.dump ./backups/personal_ai_agent_$(date +%Y%m%d).dump
 
 # Restore
-docker cp ./backups/nivora_YYYYMMDD.dump nivora-postgres:/tmp/restore.dump
-docker exec nivora-postgres pg_restore -U nivora_admin -d nivora_db --clean --if-exists /tmp/restore.dump
+docker cp ./backups/personal_ai_agent_YYYYMMDD.dump personal-ai-agent-postgres:/tmp/restore.dump
+docker exec personal-ai-agent-postgres pg_restore -U personal_ai_agent_admin -d personal_ai_agent_db --clean --if-exists /tmp/restore.dump
 
 # Reset (deletes ALL local data)
 docker compose -f infra/docker-compose.yml down -v
@@ -1075,7 +1075,7 @@ Keep `backups/` in `.gitignore`.
 
 **Tests and CI**
 
--   Tests run against `nivora_test`; each test runs in a transaction that
+-   Tests run against `personal_ai_agent_test`; each test runs in a transaction that
     is rolled back.
 -   GitHub Actions uses the same `pgvector/pgvector:pg16` image as a
     service container, runs `alembic upgrade head`, then `pytest`.
@@ -1303,12 +1303,12 @@ velocity.
     `/health/db`.
 -   Add async SQLAlchemy and Alembic; first migration creates `users`,
     `profiles`, `oauth_identities`, `auth_sessions` and `audit_log`.
--   Set up pytest against `nivora_test` and GitHub Actions (lint, tests
+-   Set up pytest against `personal_ai_agent_test` and GitHub Actions (lint, tests
     with a PostgreSQL service container).
 
 **Sprint 0.2 — Google sign-in and app shell (weeks 3–4)**
 
--   Create the `nivora-dev` Google Cloud project, consent screen in
+-   Create the `personal-ai-agent-dev` Google Cloud project, consent screen in
     Testing, and Web and Android OAuth clients (§5.5).
 -   Implement `/auth/google`, `/auth/refresh`, `/auth/logout`,
     `/auth/logout-all` and `/me` with JWT access tokens and rotating
@@ -1660,7 +1660,7 @@ Supabase.
                                       checks and clear reconnect flows
   -----------------------------------------------------------------------
 
-Nivora is an organisational and productivity assistant, not a substitute
+Personal AI Agent is an organisational and productivity assistant, not a substitute
 for qualified legal, medical or financial advice. It should clearly
 communicate uncertainty and direct users to appropriate professionals
 for high-stakes decisions.
@@ -1674,7 +1674,7 @@ Do not attempt to launch all 13 agents at once.
 ### Recommended first release
 
 1.  Authentication and user profile.
-2.  Ask Nivora conversational interface.
+2.  Ask Personal AI Agent conversational interface.
 3.  Document upload and extraction.
 4.  Document deadline tracking.
 5.  Task management.
@@ -1686,13 +1686,13 @@ Do not attempt to launch all 13 agents at once.
 
 ### First end-to-end demonstration
 
-A user uploads an insurance policy or contract. Nivora extracts the
+A user uploads an insurance policy or contract. Personal AI Agent extracts the
 important dates and key fields, asks the user to confirm uncertain
 information, creates a deadline and proposes a reminder. The user
 approves it. The Task and Notification agents coordinate the reminder,
 and the Activity screen records the result.
 
-This demonstrates the product's central value: Nivora does not merely
+This demonstrates the product's central value: Personal AI Agent does not merely
 answer questions; it turns personal information into organised,
 user-approved action.
 
@@ -1701,7 +1701,7 @@ user-approved action.
 ## 13. Suggested repository layout
 
 ``` text
-nivora-ai/
+personal-ai-agent-ai/
 ├── mobile/                     # React Native (Expo, TypeScript) app
 │   ├── app/                    # Expo Router screens: (auth), (tabs), chat, documents…
 │   ├── src/
@@ -1748,10 +1748,10 @@ nivora-ai/
 | Order | Deliverable | Completion check |
 |---|---|---|
 | 1 | Repository, tooling and CI | Lint and tests run in CI on every push |
-| 2 | Local PostgreSQL with Docker Compose (§6.1) | Container is healthy; `nivora_app` can read/write data but cannot run DDL |
+| 2 | Local PostgreSQL with Docker Compose (§6.1) | Container is healthy; `personal_ai_agent_app` can read/write data but cannot run DDL |
 | 3 | FastAPI, SQLAlchemy and Alembic | `alembic upgrade head` on a clean database creates the Phase 0 tables; `/health/db` returns ok |
 | 4 | Google Cloud project and OAuth clients (§5.5) | Consent screen in Testing with test users; Web and Android clients created |
-| 5 | Google sign-in backend | ID token verified; Nivora tokens issued; refresh rotation and reuse detection tested |
+| 5 | Google sign-in backend | ID token verified; Personal AI Agent tokens issued; refresh rotation and reuse detection tested |
 | 6 | React Native (Expo) app shell and sign-in | Sign in on an emulator; profile shown; token refresh is invisible to the user |
 | 7 | Model gateway and chat | A chat request returns a validated response |
 | 8 | Document upload and extraction | Sample PDF is parsed and fields are displayed with confidence |
@@ -1765,8 +1765,8 @@ nivora-ai/
 
 ------------------------------------------------------------------------
 
-**Product direction:** Build Nivora as a modular, privacy-conscious
-personal AI platform. Use Google OAuth 2.0 sign-in with Nivora-issued
+**Product direction:** Build Personal AI Agent as a modular, privacy-conscious
+personal AI platform. Use Google OAuth 2.0 sign-in with app-issued
 sessions, keep local PostgreSQL as the standard development foundation,
 connect Gmail only with least-privilege, user-granted scopes, preserve
 the option to deploy on Supabase, and expand the agent ecosystem only

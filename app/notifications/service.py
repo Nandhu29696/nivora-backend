@@ -58,7 +58,7 @@ async def notify(
 
 
 async def notify_for_reminder(db: AsyncSession, reminder: Reminder, now: datetime) -> Notification:
-    body = "You asked Nivora to remind you."
+    body = "You asked Personal AI Agent to remind you."
     if reminder.task_id:
         task = await db.get(Task, reminder.task_id)
         if task and task.due_at:

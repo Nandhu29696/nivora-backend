@@ -1,4 +1,4 @@
-"""Nivora sessions: short-lived access JWTs plus rotating, hashed refresh tokens."""
+"""Personal AI Agent sessions: short-lived access JWTs plus rotating, hashed refresh tokens."""
 
 import uuid
 from dataclasses import dataclass

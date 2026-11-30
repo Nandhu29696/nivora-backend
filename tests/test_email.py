@@ -144,7 +144,7 @@ async def _login(client: AsyncClient, email: str = "alex@example.com") -> dict:
 
 async def _connect_and_sync(client: AsyncClient, h: dict, db_session_factory) -> None:
     res = await client.post("/api/v1/integrations/google/gmail/connect", headers=h,
-                            json={"return_to": "nivora://integrations"})
+                            json={"return_to": "personalaiagent://integrations"})
     q = parse_qs(urlparse(res.json()["authorization_url"]).query)
     assert q["scope"] == [f"{READ} {COMPOSE}"]
     back = await client.get("/api/v1/integrations/google/callback",

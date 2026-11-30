@@ -25,7 +25,7 @@ class IntegrationOut(BaseModel):
 
 
 class ConnectRequest(BaseModel):
-    return_to: str = Field(default="nivora://integrations", max_length=500)
+    return_to: str = Field(default="personalaiagent://integrations", max_length=500)
 
 
 class ConnectOut(BaseModel):
@@ -79,7 +79,8 @@ async def google_callback(
     back = await svc.finish_connect(db, state, code, error)
     if back is None:
         return HTMLResponse(
-            "<h1>This link has expired</h1><p>Go back to Nivora and try connecting again.</p>",
+            "<h1>This link has expired</h1>"
+            "<p>Go back to Personal AI Agent and try connecting again.</p>",
             status_code=400,
         )
     return RedirectResponse(back, status_code=status.HTTP_302_FOUND)

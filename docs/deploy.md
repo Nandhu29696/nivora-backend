@@ -4,7 +4,7 @@ This puts the whole backend on one server with Docker Compose:
 
 - **Caddy** serves HTTPS on ports 80 and 443 and gets a Let's Encrypt certificate automatically.
 - **api** is the FastAPI app. **worker** runs reminders, alerts, Gmail sync, news and trips.
-- **postgres** is PostgreSQL 16 with two roles. Migrations run as `nivora_admin`; the app runs as `nivora_app`, which can't change the schema.
+- **postgres** is PostgreSQL 16 with two roles. Migrations run as `personal_ai_agent_admin`; the app runs as `personal_ai_agent_app`, which can't change the schema.
 - **migrate** applies database migrations on every start, before the API and worker start.
 - **backup** dumps the database every night and keeps 14 days of dumps.
 
@@ -43,19 +43,19 @@ sudo usermod -aG docker "$USER"   # then sign out and back in
 The repository is private, so give the server read-only access to it:
 
 ```bash
-ssh-keygen -t ed25519 -f ~/.ssh/nivora_deploy -N ""
-cat ~/.ssh/nivora_deploy.pub
+ssh-keygen -t ed25519 -f ~/.ssh/personal_ai_agent_deploy -N ""
+cat ~/.ssh/personal_ai_agent_deploy.pub
 ```
 
-Add that public key on GitHub under **nivora-backend → Settings → Deploy keys** (read-only), then:
+Add that public key on GitHub under **personal-ai-agent-backend → Settings → Deploy keys** (read-only), then:
 
 ```bash
 cat >> ~/.ssh/config <<'EOF'
 Host github.com
-  IdentityFile ~/.ssh/nivora_deploy
+  IdentityFile ~/.ssh/personal_ai_agent_deploy
 EOF
-git clone git@github.com:Nandhu29696/nivora-backend.git
-cd nivora-backend
+git clone git@github.com:Nandhu29696/personal-ai-agent-backend.git
+cd personal-ai-agent-backend
 ```
 
 ## 5. Configure
@@ -85,12 +85,12 @@ curl https://api.example.com/health/db        # {"status":"ok"}
 
 ## 7. Point the app and Google at the server
 
-- **App:** in nivora-mobile's `eas.json`, set `EXPO_PUBLIC_API_BASE_URL` to `https://api.example.com` for the `preview` and `production` profiles. Then build: `npx eas-cli@latest build --profile preview --platform android` gives an APK you can install on any phone.
+- **App:** in personal-ai-agent-mobile's `eas.json`, set `EXPO_PUBLIC_API_BASE_URL` to `https://api.example.com` for the `preview` and `production` profiles. Then build: `npx eas-cli@latest build --profile preview --platform android` gives an APK you can install on any phone.
 - **Google Cloud:** on the Web OAuth client, add the redirect URI `https://api.example.com/api/v1/integrations/google/callback`. `init-env.sh` already set the same value as `GOOGLE_INTEGRATION_REDIRECT_URI`.
 
 ## Everyday operations
 
-All commands run in the `nivora-backend` folder. To shorten them:
+All commands run in the `personal-ai-agent-backend` folder. To shorten them:
 
 ```bash
 alias nv='docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production'
@@ -102,10 +102,10 @@ alias nv='docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.en
 | Logs | `nv logs -f api worker` (Caddy: `nv logs caddy`) |
 | Deploy new code (takes a backup first) | `deploy/scripts/update.sh` |
 | Back up now | `nv exec backup bash /backup-loop.sh --once` |
-| Restore a backup | `deploy/scripts/restore.sh deploy/backups/nivora-YYYYMMDD-HHMMSS.dump` |
+| Restore a backup | `deploy/scripts/restore.sh deploy/backups/personal-ai-agent-YYYYMMDD-HHMMSS.dump` |
 | Restart | `nv restart api worker` |
 
-**Backups** land in `deploy/backups/` on the same server. Copy them somewhere else too, or a lost server loses its backups. For example, a nightly cron job with `rclone copy deploy/backups remote:nivora-backups` to object storage. Test a restore every few months.
+**Backups** land in `deploy/backups/` on the same server. Copy them somewhere else too, or a lost server loses its backups. For example, a nightly cron job with `rclone copy deploy/backups remote:personal-ai-agent-backups` to object storage. Test a restore every few months.
 
 **Monitoring:** add an uptime check on `https://api.example.com/health/db`, for example with UptimeRobot or Better Stack. Also watch the logs for `worker_job_failed` and `unhandled_error`.
 

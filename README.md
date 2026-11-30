@@ -1,4 +1,4 @@
-# Nivora AI: backend
+# Personal AI Agent: backend
 
 A personal AI assistant with six agents, coordinated by one supervisor:
 
@@ -11,14 +11,14 @@ A personal AI assistant with six agents, coordinated by one supervisor:
 | News | Collects, categorises and summarises personalised news, with sources | Phase 3 |
 | Travel | Destinations, budgets and itineraries. Never books or pays | Phase 4 |
 
-This repository holds the API, the agents, the background worker and the local infrastructure. The phone app lives in [nivora-mobile](https://github.com/Nandhu29696/nivora-mobile). The full product plan is in [Nivora_AI_Product_Plan.md](Nivora_AI_Product_Plan.md).
+This repository holds the API, the agents, the background worker and the local infrastructure. The phone app lives in [personal-ai-agent-mobile](https://github.com/Nandhu29696/personal-ai-agent-mobile). The full product plan is in [Personal_AI_Agent_Product_Plan.md](Personal_AI_Agent_Product_Plan.md).
 
 Keep both repositories side by side, for example:
 
 ```text
-Nivora AI/
+Personal AI Agent/
 ├── backend/    this repository
-└── mobile/     nivora-mobile
+└── mobile/     personal-ai-agent-mobile
 ```
 
 ## Repository layout
@@ -37,7 +37,7 @@ docs/         Privacy policy draft and launch checklist
 
 **Phase 0: foundation**
 
-- Local PostgreSQL in Docker with two roles: `nivora_admin` runs migrations, `nivora_app` (used by the API and worker) can read and write data but cannot change the schema.
+- Local PostgreSQL in Docker with two roles: `personal_ai_agent_admin` runs migrations, `personal_ai_agent_app` (used by the API and worker) can read and write data but cannot change the schema.
 - Google sign-in: the app sends a Google ID token, the backend verifies it and issues its own 15-minute access token and a 30-day refresh token that rotates on every use. Reusing an old refresh token ends the whole session.
 - Dev sign-in for local work without Google (only when `APP_ENV=local`).
 - The agent contract for all six agents, plus a supervisor that routes requests to them.
@@ -58,7 +58,7 @@ docs/         Privacy policy draft and launch checklist
 - Weather: saved places (search by town), current conditions, the next 12 hours and 5 days from Open-Meteo. The worker checks each place every 30 minutes and warns about heavy rain, strong wind, thunderstorms, snow and ice, once per warning per day, naming any task the weather clashes with. Thunderstorms and violent gusts break through quiet hours; everything else waits.
 - Email: connect Gmail from Settings or the Email tab. The worker fetches the last 14 days, then only new mail, and stores sender, subject, snippet and labels, never message bodies, for 30 days. Mail is sorted into needs reply, bills, updates, low priority and other with rules that work without a model, and you get an alert when new mail needs a reply.
 - Thread summaries and action items. Action items become task proposals that need your approval.
-- Reply drafts: edit the draft in the app, then approve saving it to Gmail Drafts (L2). Nivora has no code that sends email, and the policy engine blocks send and forward actions.
+- Reply drafts: edit the draft in the app, then approve saving it to Gmail Drafts (L2). Personal AI Agent has no code that sends email, and the policy engine blocks send and forward actions.
 - Model gateway for any OpenAI-compatible API (OpenAI, Ollama, LiteLLM, vLLM). Every reply is checked against a schema and retried once. Email text reaches the model only as marked untrusted data, and the model has no tools. Without a model, summaries show the latest messages and drafts start from a template.
 - Mobile: Weather and Email screens use the live API.
 
@@ -86,7 +86,7 @@ docs/         Privacy policy draft and launch checklist
 - Trip forecast from Open-Meteo once the trip is within 16 days; before that the app says when it will be available.
 - Packing list: one L2 approval (`trip.packing_list`) that, once approved, adds a "Pack for <city>" task with the checklist plus to-dos (passport, insurance, booking) through the Task Agent. Nothing is added before you approve.
 - Reminders (worker, every `TRAVEL_CHECK_MINUTES`): a week before (with what isn't booked yet), the day before (with the forecast), and severe weather on trip days. Each is sent once; changing the start date resets them.
-- Booking handoff only: links open searches on Booking.com, Airbnb, Google Flights and Rome2Rio with your dates. You mark transport and stay as booked yourself. Nivora never books or pays; payments stay on the blocked list.
+- Booking handoff only: links open searches on Booking.com, Airbnb, Google Flights and Rome2Rio with your dates. You mark transport and stay as booked yourself. Personal AI Agent never books or pays; payments stay on the blocked list.
 - Destination ideas from a curated list, matched to your interests and the month.
 - Mobile: the Travel tab, a new-trip screen and a trip screen (forecast, budget, plan, packing list, booking links). All six agents now use live data.
 
@@ -97,7 +97,7 @@ docs/         Privacy policy draft and launch checklist
 - Production safety check: with `APP_ENV=staging` or `production`, the API and worker refuse to start on example keys, dev sign-in, wildcard CORS or http URLs.
 - Settings → Account: change password, email me a copy of my data (JSON, secrets excluded), sign out of all devices, and delete account (revokes Google access, then removes everything).
 - Share a trip plan as text from the trip screen.
-- Accessibility pass, EAS build profiles (in nivora-mobile), and Python and npm dependency audits in CI.
+- Accessibility pass, EAS build profiles (in personal-ai-agent-mobile), and Python and npm dependency audits in CI.
 - `docs/privacy-policy.md` (a draft to review) and `docs/launch-checklist.md` (what's left that needs you: hosting, Google verification, store listings).
 
 **Phase 7: morning brief and standing rules**
@@ -107,7 +107,7 @@ docs/         Privacy policy draft and launch checklist
   - recurring reminders ("every Friday at 17:00 remind me to plan the weekend");
   - weather watches, checked the evening before ("tell me if rain is forecast on Mondays and Wednesdays"; rain, snow, frost, heat or storm);
   - email watches ("tell me when email from my landlord arrives"; needs Gmail).
-- Rules are typed in plain English. The model gateway turns the text into a draft when one is set up, with the text treated as untrusted; otherwise a built-in phrase parser does. The app shows what Nivora understood, and nothing is saved until you confirm. Up to 20 rules per account.
+- Rules are typed in plain English. The model gateway turns the text into a draft when one is set up, with the text treated as untrusted; otherwise a built-in phrase parser does. The app shows what Personal AI Agent understood, and nothing is saved until you confirm. Up to 20 rules per account.
 - API: `/api/v1/assistant/brief`, `/brief/now`, `/brief/settings`, `/rules`, `/rules/parse`. Worker jobs `rules` and `brief`.
 
 ## Run it locally
@@ -120,7 +120,7 @@ You need Docker Desktop and [uv](https://docs.astral.sh/uv/). All commands run f
 cp .env.example .env          # PowerShell: Copy-Item .env.example .env
 ```
 
-Change the passwords and `JWT_SIGNING_KEY` in `.env`, and set the database parts: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST` and `POSTGRES_PORT`. The app builds its connection from them. Tests use `POSTGRES_TEST_DB` (default `nivora_test`) on the same server; create that database once, and keep it separate from `POSTGRES_DB`, because tests empty it.
+Change the passwords and `JWT_SIGNING_KEY` in `.env`, and set the database parts: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST` and `POSTGRES_PORT`. The app builds its connection from them. Tests use `POSTGRES_TEST_DB` (default `personal_ai_agent_test`) on the same server; create that database once, and keep it separate from `POSTGRES_DB`, because tests empty it.
 
 You can use your own PostgreSQL 16 or later (create the database, then step 3), or the Docker one in step 2.
 
@@ -128,11 +128,11 @@ You can use your own PostgreSQL 16 or later (create the database, then step 3), 
 
 ```bash
 docker compose -f infra/docker-compose.yml --env-file .env up -d mailpit
-# Only if you use the Docker database (then POSTGRES_USER=nivora_admin, POSTGRES_DB=nivora_db):
+# Only if you use the Docker database (then POSTGRES_USER=personal_ai_agent_admin, POSTGRES_DB=personal_ai_agent_db):
 docker compose -f infra/docker-compose.yml --env-file .env up -d postgres
 ```
 
-Every email Nivora sends locally lands in Mailpit: http://localhost:8025.
+Every email Personal AI Agent sends locally lands in Mailpit: http://localhost:8025.
 
 ### 3. Run the API and the worker
 
@@ -148,7 +148,7 @@ In a second terminal, start the worker that fires reminders and sends alerts:
 uv run python -m app.worker
 ```
 
-Open http://localhost:8010/docs for the API, and http://localhost:8010/health/db to check the database. Port 8010 matches the app's default; if you use another port, change `EXPO_PUBLIC_API_BASE_URL` in the app's `.env` too. For a phone on USB, see the nivora-mobile README (`adb reverse tcp:8010 tcp:8010`).
+Open http://localhost:8010/docs for the API, and http://localhost:8010/health/db to check the database. Port 8010 matches the app's default; if you use another port, change `EXPO_PUBLIC_API_BASE_URL` in the app's `.env` too. For a phone on USB, see the personal-ai-agent-mobile README (`adb reverse tcp:8010 tcp:8010`).
 
 **Try the reminder flow:** in the app, add a task, tap its bell and choose "In 1 min (test)". Approve it on the Approvals screen. About a minute later the email appears in Mailpit and the alert shows on the Alerts screen.
 
@@ -158,15 +158,15 @@ Open http://localhost:8010/docs for the API, and http://localhost:8010/health/db
 uv run ruff check . && uv run pytest
 ```
 
-Database tests use `TEST_DATABASE_URL` (the `nivora_test` database) and are skipped if it isn't reachable.
+Database tests use `TEST_DATABASE_URL` (the `personal_ai_agent_test` database) and are skipped if it isn't reachable.
 
 ## Google sign-in setup
 
-1. In Google Cloud, create a project (for example `nivora-dev`).
+1. In Google Cloud, create a project (for example `personal-ai-agent-dev`).
 2. Under **Google Auth Platform**, set the audience to External, keep it in Testing and add your Google account as a test user. Add the scopes `openid`, `email`, `profile`.
 3. Create OAuth clients:
    - **Web application.** Put its client ID in `.env` as `GOOGLE_WEB_CLIENT_ID` and in the app's `.env` as `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`. The secret goes only in the backend `.env`.
-   - **Android**, package `com.nivora.app`, with the SHA-1 from the app's development build (see the nivora-mobile README).
+   - **Android**, package `com.personalaiagent.app`, with the SHA-1 from the app's development build (see the personal-ai-agent-mobile README).
 4. Rebuild the development build and sign in.
 
 Before an iOS build, add the iOS client and set `iosUrlScheme` on the `@react-native-google-signin/google-signin` plugin in the app's `app.json`.
@@ -193,8 +193,8 @@ While the Google project is in **Testing**, only listed test users can connect, 
 
 1. In Meta for Developers, create an app with the **WhatsApp** product and note the **phone number ID** and a **permanent access token** (System User).
 2. In WhatsApp Manager, create and get approval for two templates, each with one body variable `{{1}}`:
-   - `nivora_code`: "Your Nivora code is {{1}}. It expires in 10 minutes."
-   - `nivora_alert`: "{{1}}"
+   - `personal_ai_agent_code`: "Your Personal AI Agent code is {{1}}. It expires in 10 minutes."
+   - `personal_ai_agent_alert`: "{{1}}"
 3. Set `WHATSAPP_PHONE_NUMBER_ID` and `WHATSAPP_ACCESS_TOKEN` in `.env` and restart the API and worker.
 4. In the app: **Alerts → WhatsApp**, enter your number in international format, then type the code you receive.
 
@@ -228,8 +228,8 @@ It sends one made-up request and reports whether the reply matched the expected 
 uv run alembic revision --autogenerate -m "describe change"
 
 # Backup and restore
-docker exec nivora-postgres pg_dump -U nivora_admin -d nivora_db -Fc -f /tmp/nivora.dump
-docker cp nivora-postgres:/tmp/nivora.dump ./backups/nivora.dump
+docker exec personal-ai-agent-postgres pg_dump -U personal_ai_agent_admin -d personal_ai_agent_db -Fc -f /tmp/personal-ai-agent.dump
+docker cp personal-ai-agent-postgres:/tmp/personal-ai-agent.dump ./backups/personal-ai-agent.dump
 
 # Reset (deletes all local data)
 docker compose -f infra/docker-compose.yml down -v

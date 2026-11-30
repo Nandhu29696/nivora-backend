@@ -1,7 +1,7 @@
 [project]
-name = "nivora-backend"
+name = "personal-ai-agent-backend"
 version = "0.1.0"
-description = "Nivora AI backend: FastAPI API, supervisor and six specialist agents"
+description = "Personal AI Agent backend: FastAPI API, supervisor and six specialist agents"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

@@ -14,8 +14,8 @@ COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
 
-RUN useradd --create-home nivora
-USER nivora
+RUN useradd --create-home personal-ai-agent
+USER personal-ai-agent
 
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000

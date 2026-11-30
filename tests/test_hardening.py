@@ -92,7 +92,7 @@ def test_production_settings_are_checked() -> None:
                       cors_allowed_origins=["*"], llm_base_url="http://model.local",
                       jwt_signing_key="change_me_to_a_long_random_value",
                       token_encryption_key="",
-                      database_url="postgresql+asyncpg://nivora_app:change_me_app@db/nivora")
+                      database_url="postgresql+asyncpg://personal_ai_agent_app:change_me_app@db/personal-ai-agent")
     problems = " ".join(unsafe.production_problems())
     for name in ("JWT_SIGNING_KEY", "TOKEN_ENCRYPTION_KEY", "AUTH_DEV_LOGIN_ENABLED",
                  "CORS_ALLOWED_ORIGINS", "DATABASE_URL", "GOOGLE_INTEGRATION_REDIRECT_URI",
@@ -107,7 +107,7 @@ def test_production_settings_are_checked() -> None:
         _env_file=None, app_env="production", jwt_signing_key="k" * 48,
         auth_dev_login_enabled=False, smtp_host="smtp.example.com",
         token_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        database_url="postgresql+asyncpg://app:s3cret@db/nivora",
+        database_url="postgresql+asyncpg://app:s3cret@db/personal-ai-agent",
         google_integration_redirect_uri="https://api.example.com/api/v1/integrations/google/callback")
     assert safe.production_problems() == []
     assert Settings(_env_file=None, app_env="local").production_problems() == []
@@ -160,7 +160,7 @@ async def test_email_export(client: AsyncClient, monkeypatch) -> None:
     [msg] = sent
     assert msg["To"] == "sam@example.com"
     [attachment] = list(msg.iter_attachments())
-    assert attachment.get_filename().startswith("nivora-export-")
+    assert attachment.get_filename().startswith("personal-ai-agent-export-")
     assert json.loads(attachment.get_content())["account"]["email"] == "sam@example.com"
 
 

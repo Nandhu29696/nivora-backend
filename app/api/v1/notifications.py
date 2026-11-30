@@ -157,7 +157,7 @@ async def send_test(
 ) -> NotificationOut:
     """Send a test alert now on the user's task channels, ignoring quiet hours."""
     now = utcnow()
-    n = await notify(db, current.user.id, "task", "Test alert from Nivora",
+    n = await notify(db, current.user.id, "task", "Test alert from Personal AI Agent",
                      "If you can read this, this channel works.", now, urgent=True)
     if n.status == "pending":
         await deliver(db, n, now)

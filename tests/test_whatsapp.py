@@ -51,7 +51,8 @@ async def _verify(client: AsyncClient, h: dict, graph: FakeGraph) -> dict:
                             json={"phone": "+44 7700 900123"})
     assert res.status_code == 202 and res.json()["sent_to"] == "+44 •••• 0123"
     code = graph.last_text()
-    assert re.fullmatch(r"\d{6}", code) and graph.sent[-1]["template"]["name"] == "nivora_code"
+    assert re.fullmatch(r"\d{6}", code)
+    assert graph.sent[-1]["template"]["name"] == "personal_ai_agent_code"
     ok = await client.post("/api/v1/notifications/whatsapp/verify", headers=h,
                            json={"code": code})
     assert ok.status_code == 200
@@ -130,7 +131,7 @@ async def test_reminder_delivered_on_whatsapp(
         await deliver_due_notifications(db, now)
         n = await db.scalar(select(Notification))
         assert n.status == "sent" and n.channels == ["whatsapp"]
-    assert graph.sent[-1]["template"]["name"] == "nivora_alert"
+    assert graph.sent[-1]["template"]["name"] == "personal_ai_agent_alert"
     assert graph.sent[-1]["to"] == "447700900123"
     assert graph.last_text().startswith("Reminder: Pay electricity bill:")
 

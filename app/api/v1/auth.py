@@ -52,7 +52,7 @@ def _unauthorized(exc: AuthError) -> HTTPException:
 async def sign_in_with_google(
     body: GoogleSignInRequest, db: AsyncSession = Depends(get_db)
 ) -> TokenPair:
-    """Exchange a Google ID token from the mobile app for a Nivora session."""
+    """Exchange a Google ID token from the mobile app for a Personal AI Agent session."""
     try:
         identity = await google_oidc.verify_google_id_token(
             body.id_token, get_settings().google_web_client_id
@@ -127,7 +127,7 @@ async def dev_login(body: DevLoginRequest, db: AsyncSession = Depends(get_db)) -
     user = await upsert_user_for_identity(
         db,
         provider="dev",
-        subject=str(uuid.uuid5(uuid.NAMESPACE_URL, f"nivora-dev:{body.email.lower()}")),
+        subject=str(uuid.uuid5(uuid.NAMESPACE_URL, f"personal-ai-agent-dev:{body.email.lower()}")),
         email=body.email,
         email_verified=False,
         display_name=body.display_name,

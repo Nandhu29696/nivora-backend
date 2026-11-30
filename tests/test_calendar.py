@@ -76,7 +76,7 @@ async def _login(client: AsyncClient, email: str = "alex@example.com") -> dict:
 
 async def _start(client: AsyncClient, h: dict) -> dict[str, str]:
     res = await client.post("/api/v1/integrations/google/calendar/connect", headers=h,
-                            json={"return_to": "nivora://integrations"})
+                            json={"return_to": "personalaiagent://integrations"})
     assert res.status_code == 200, res.text
     q = parse_qs(urlparse(res.json()["authorization_url"]).query)
     return {k: v[0] for k, v in q.items()}
@@ -112,7 +112,7 @@ async def test_connect_stores_tokens_encrypted(
     h = await _login(client)
     params = await _start(client, h)
     location = await _connect_with(client, params)
-    assert location == "nivora://integrations?status=connected&service=calendar"
+    assert location == "personalaiagent://integrations?status=connected&service=calendar"
 
     # PKCE: the verifier sent to Google matches the challenge in the authorisation URL.
     verifier = fake_google.verifiers[0]
@@ -151,7 +151,7 @@ async def test_user_cancels_on_google(client: AsyncClient, fake_google: FakeGoog
     params = await _start(client, h)
     res = await client.get("/api/v1/integrations/google/callback",
                            params={"state": params["state"], "error": "access_denied"})
-    assert res.headers["location"] == "nivora://integrations?status=cancelled&service=calendar"
+    assert res.headers["location"] == "personalaiagent://integrations?status=cancelled&service=calendar"
 
 
 async def test_missing_permission_is_refused_and_revoked(

@@ -32,7 +32,7 @@ POLICY: dict[str, AutonomyLevel] = {
     "reminder.create": AutonomyLevel.L2_ACT,
     "task.create": AutonomyLevel.L2_ACT,
 }
-# Never allowed, whatever an agent proposes. Sending email is not something Nivora does.
+# Never allowed, whatever an agent proposes. Sending email is not something Personal AI Agent does.
 BLOCKED: set[str] = {"money.transfer", "payment.create", "email.send", "email.forward"}
 
 
@@ -131,7 +131,7 @@ async def create_proposal(
     db: AsyncSession, user_id: uuid.UUID, agent: str, action: ProposedAction
 ) -> Approval:
     if action.action_type in BLOCKED:
-        raise ApprovalError("Nivora is not allowed to do that")
+        raise ApprovalError("Personal AI Agent is not allowed to do that")
     minimum = POLICY.get(action.action_type)
     if minimum is None:
         raise ApprovalError(f"Unknown action: {action.action_type}")
@@ -169,7 +169,7 @@ async def _load_for_decision(db: AsyncSession, user_id: uuid.UUID, approval_id: 
     if approval.expires_at <= now:
         approval.status = "expired"
         await db.commit()
-        raise ApprovalError("This request expired. Ask Nivora to propose it again.")
+        raise ApprovalError("This request expired. Ask Personal AI Agent to propose it again.")
     return approval
 
 

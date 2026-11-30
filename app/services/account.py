@@ -1,4 +1,5 @@
-"""Account controls: export everything Nivora stores about a user, and delete the account.
+"""Account controls: export everything Personal AI Agent stores about a user, and delete the
+account.
 
 Export walks every table linked to the user, so new tables are included automatically.
 Secrets never leave the server: any column whose name suggests a hash, token, secret,
@@ -77,12 +78,13 @@ async def email_export(db: AsyncSession, user: User) -> None:
     msg = EmailMessage()
     msg["From"] = s.smtp_from
     msg["To"] = user.email
-    msg["Subject"] = "Your Nivora data"
-    msg.set_content("Attached is a copy of the data Nivora stores for your account, as JSON."
+    msg["Subject"] = "Your Personal AI Agent data"
+    msg.set_content("Attached is a copy of the data Personal AI Agent stores for your account, "
+                    "as JSON."
                     "\n\nIf you didn't ask for this, change your password and sign out of "
-                    "other devices in Settings.\n\n— Nivora")
+                    "other devices in Settings.\n\n— Personal AI Agent")
     msg.add_attachment(payload.encode(), maintype="application", subtype="json",
-                       filename=f"nivora-export-{utcnow():%Y-%m-%d}.json")
+                       filename=f"personal-ai-agent-export-{utcnow():%Y-%m-%d}.json")
     await aiosmtplib.send(msg, hostname=s.smtp_host, port=s.smtp_port,
                           username=s.smtp_username or None, password=s.smtp_password or None,
                           start_tls=s.smtp_starttls, timeout=20)

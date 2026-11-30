@@ -1,7 +1,7 @@
 """The contract every specialist agent implements (plan §3.3).
 
 Agents never call each other. The supervisor routes work to them and passes results on.
-Any action that changes something outside Nivora is returned as a ProposedAction and goes
+Any action that changes something outside Personal AI Agent is returned as a ProposedAction and goes
 through the approval engine; agents never execute L2/L3 actions themselves.
 """
 

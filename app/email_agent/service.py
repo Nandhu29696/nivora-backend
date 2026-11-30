@@ -2,7 +2,7 @@
 
 Safety: email text is untrusted. It only ever reaches the model inside <email> tags with
 an explicit rule, the model has no tools, and everything it suggests becomes a proposal
-that needs the user's approval. Nivora has no code path that sends email.
+that needs the user's approval. Personal AI Agent has no code path that sends email.
 """
 
 import uuid
@@ -116,7 +116,7 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
                      if len(new_needing_reply) == 1
                      else f"{len(new_needing_reply)} new emails need a reply")
             await notify(db, conn.owner_user_id, "email", title[:300],
-                         "Open Nivora to see a summary and draft a reply.", now)
+                         "Open Personal AI Agent to see a summary and draft a reply.", now)
         await db.commit()
         return len(ids) - len(known)
     except (google.GoogleError, httpx.HTTPError, EmailUnavailable) as exc:
@@ -336,7 +336,8 @@ async def _execute_save_draft(db: AsyncSession, user_id: uuid.UUID, approval_id:
             payload.in_reply_to))
     except (EmailUnavailable, google.GoogleError, httpx.HTTPError) as exc:
         raise approvals.ApprovalError(f"Couldn't save the draft: {exc}") from exc
-    return {"draft_id": draft_id, "note": "Saved in Gmail drafts. Nivora did not send it."}
+    return {"draft_id": draft_id,
+            "note": "Saved in Gmail drafts. Personal AI Agent did not send it."}
 
 
 approvals.register("email.draft.save", AutonomyLevel.L2_ACT, DraftPayload, _execute_save_draft)

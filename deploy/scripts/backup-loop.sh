@@ -4,7 +4,7 @@
 set -uo pipefail
 
 backup_now() {
-  local file="/backups/nivora-$(date -u +%Y%m%d-%H%M%S).dump"
+  local file="/backups/personal-ai-agent-$(date -u +%Y%m%d-%H%M%S).dump"
   if pg_dump -Fc -f "$file.partial"; then
     mv "$file.partial" "$file"
     echo "backup ok: $(basename "$file") ($(du -h "$file" | cut -f1))"
@@ -12,7 +12,7 @@ backup_now() {
     rm -f "$file.partial"
     echo "backup FAILED" >&2
   fi
-  find /backups -name 'nivora-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete
+  find /backups -name 'personal-ai-agent-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete
 }
 
 if [ "${1:-}" = "--once" ]; then

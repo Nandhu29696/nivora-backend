@@ -10,7 +10,8 @@ from app.models.base import Base, utcnow
 
 
 class Trip(Base):
-    """A trip the user is planning. Nivora plans and estimates; it never books or pays."""
+    """A trip the user is planning. Personal AI Agent plans and estimates; it never books or
+    pays."""
 
     __tablename__ = "trips"
     __table_args__ = (Index("ix_trips_owner_start", "owner_user_id", "start_date"),)

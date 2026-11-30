@@ -306,7 +306,7 @@ async def test_send_test_alert(client: AsyncClient, fake_channels) -> None:
     h = await _login(client)
     res = (await client.post("/api/v1/notifications/test", headers=h)).json()
     assert res["status"] == "sent"
-    assert fake_channels["email"].sent == ["Test alert from Nivora"]
+    assert fake_channels["email"].sent == ["Test alert from Personal AI Agent"]
 
 
 async def test_task_agent_answers_through_supervisor(client: AsyncClient) -> None:

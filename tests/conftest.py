@@ -1,7 +1,7 @@
 """Test setup.
 
-Tests that touch the database run against TEST_DATABASE_URL (the nivora_test database) and are
-skipped with a clear reason when it is not reachable. Pure unit tests always run.
+Tests that touch the database run against TEST_DATABASE_URL (the personal_ai_agent_test database)
+and are skipped with a clear reason when it is not reachable. Pure unit tests always run.
 """
 
 import asyncio

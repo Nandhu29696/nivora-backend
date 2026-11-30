@@ -251,7 +251,7 @@ async def check_trip(db: AsyncSession, trip: Trip, now: datetime) -> int:
     if 1 < days_until <= 7:
         body = _booking_line(trip)
         if not trip.packing_approval_id:
-            body += " Nivora can make you a packing list in Travel."
+            body += " Personal AI Agent can make you a packing list in Travel."
         sent += await _send_once(db, trip, "week_before", f"{city} in {days_until} days", body,
                                  now)
     if days_until > 7 or trip.end_date < local_today(trip, now):

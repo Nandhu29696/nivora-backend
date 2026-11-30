@@ -14,7 +14,7 @@ settings = get_settings()
 settings.require_safe()  # refuse to start a server with laptop settings
 
 app = FastAPI(
-    title="Nivora AI API",
+    title="Personal AI Agent API",
     version="0.1.0",
     docs_url="/docs" if settings.app_env in {"local", "test"} else None,
     redoc_url=None,

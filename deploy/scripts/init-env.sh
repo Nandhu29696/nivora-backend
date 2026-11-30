@@ -17,7 +17,7 @@ key32() { openssl rand -base64 32 | tr '+/' '-_'; }
 umask 077
 sed -e "s|__DOMAIN__|$domain|g" \
     -e "s|__POSTGRES_PASSWORD__|$(hex 24)|g" \
-    -e "s|__NIVORA_APP_PASSWORD__|$(hex 24)|g" \
+    -e "s|__PERSONAL_AI_AGENT_APP_PASSWORD__|$(hex 24)|g" \
     -e "s|__JWT_SIGNING_KEY__|$(hex 48)|g" \
     -e "s|__TOKEN_ENCRYPTION_KEY__|$(key32)|g" \
     deploy/.env.production.example > "$target"

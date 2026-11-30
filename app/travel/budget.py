@@ -113,5 +113,5 @@ def estimate(*, nights: int, travellers: int, style: str, country_code: str | No
         est.lines.append(Line(cat, label, low, high,
                               f"{days} day{'s' if days != 1 else ''} · {people}"))
     est.notes.append("Rough estimate from typical costs; real prices vary with dates and "
-                     "availability. Nivora never books or pays.")
+                     "availability. Personal AI Agent never books or pays.")
     return est

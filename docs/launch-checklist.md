@@ -1,6 +1,6 @@
 # Launch checklist
 
-What's done in code, and what needs you, before Nivora goes to real users.
+What's done in code, and what needs you, before Personal AI Agent goes to real users.
 
 ## Done in the code (Phase 5)
 
@@ -11,7 +11,7 @@ What's done in code, and what needs you, before Nivora goes to real users.
 - Account controls: change password, sign out of all devices, email a JSON export (secrets excluded), and delete the account. Deletion revokes Google access and removes all data.
 - Release builds of the app refuse a non-HTTPS API address.
 - Accessibility: roles and labels on every touchable and input, 44-point touch targets on text links, and no text below 12 points outside the tab bar.
-- EAS build profiles (`eas.json` in nivora-mobile): development, preview (APK) and production (app bundle, auto-incremented version).
+- EAS build profiles (`eas.json` in personal-ai-agent-mobile): development, preview (APK) and production (app bundle, auto-incremented version).
 - Unneeded Android biometric permissions are blocked.
 - CI audits Python and npm dependencies.
 
@@ -36,7 +36,7 @@ What's done in code, and what needs you, before Nivora goes to real users.
 
 **App stores**
 
-- [ ] Replace the placeholder API URLs in nivora-mobile's `eas.json` (`*.nivora.example`).
+- [ ] Replace the placeholder API URLs in personal-ai-agent-mobile's `eas.json` (`*.personal-ai-agent.example`).
 - [ ] Set `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` as an EAS environment variable.
 - [ ] `npx eas-cli@latest build --profile production --platform android`, then submit to the internal testing track.
 - [ ] Play Console: fill in the Data safety form from `docs/privacy-policy.md`, add the account deletion URL, and set the content rating.

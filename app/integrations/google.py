@@ -22,7 +22,7 @@ CALENDAR_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/
 SCOPES = {
     # Narrowest read-only scope: event details only, no calendar settings, no writes.
     "calendar": ["https://www.googleapis.com/auth/calendar.events.readonly"],
-    # Read mail + create drafts. gmail.compose technically allows sending; Nivora has no
+    # Read mail + create drafts. gmail.compose technically allows sending; Personal AI Agent has no
     # send code path, and the policy engine blocks any send action.
     "gmail": [
         "https://www.googleapis.com/auth/gmail.readonly",

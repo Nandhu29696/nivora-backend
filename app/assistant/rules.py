@@ -1,4 +1,4 @@
-"""Standing rules: things the user asks Nivora to keep doing.
+"""Standing rules: things the user asks Personal AI Agent to keep doing.
 
 - reminder: "every Fri at 17:00 remind me to plan the weekend"
 - weather:  "tell me the evening before if rain is forecast on gym days (Mon, Wed)"

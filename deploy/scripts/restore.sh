@@ -1,6 +1,6 @@
 #!/bin/bash
 # Restore a backup into the production database. Run from the repository root:
-#   deploy/scripts/restore.sh deploy/backups/nivora-20261130-030000.dump
+#   deploy/scripts/restore.sh deploy/backups/personal-ai-agent-20261130-030000.dump
 # Stops the API and worker, replaces every table with the backup, then starts them again.
 set -euo pipefail
 
@@ -12,10 +12,10 @@ read -r -p "This replaces ALL current data with $(basename "$dump"). Type 'resto
 [ "$ok" = "restore" ] || { echo "Cancelled."; exit 1; }
 
 "${compose[@]}" stop api worker
-"${compose[@]}" exec -T postgres pg_restore -U nivora_admin -d nivora_db --clean --if-exists \
-  --no-owner --role=nivora_admin < "$dump"
-"${compose[@]}" exec -T postgres psql -U nivora_admin -d nivora_db -v ON_ERROR_STOP=1 -c \
-  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nivora_app;
-   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nivora_app;"
+"${compose[@]}" exec -T postgres pg_restore -U personal_ai_agent_admin -d personal_ai_agent_db --clean --if-exists \
+  --no-owner --role=personal_ai_agent_admin < "$dump"
+"${compose[@]}" exec -T postgres psql -U personal_ai_agent_admin -d personal_ai_agent_db -v ON_ERROR_STOP=1 -c \
+  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO personal_ai_agent_app;
+   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO personal_ai_agent_app;"
 "${compose[@]}" start api worker
 echo "Restored $(basename "$dump")."

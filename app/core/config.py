@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # The repository root (this backend folder); .env lives here.
@@ -21,14 +21,30 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "test", "staging", "production"] = "local"
 
-    # Database: set the POSTGRES_* parts (the usual way), or a full DATABASE_URL, which wins.
-    postgres_db: str = "nivora_app"
-    postgres_user: str = "postgres"
-    postgres_password: str = ""
-    postgres_host: str = "localhost"
-    postgres_port: int = 5432
+    # PostgreSQL: DB_* is preferred; POSTGRES_* remains supported for existing deployments.
+    db_type: Literal["postgresql"] = "postgresql"
+    postgres_db: str = Field(
+        default="personal_ai_agent",
+        validation_alias=AliasChoices("DB_NAME", "POSTGRES_DB", "postgres_db"),
+    )
+    postgres_user: str = Field(
+        default="postgres",
+        validation_alias=AliasChoices("DB_USER", "POSTGRES_USER", "postgres_user"),
+    )
+    postgres_password: str = Field(
+        default="",
+        validation_alias=AliasChoices("DB_PASSWORD", "POSTGRES_PASSWORD", "postgres_password"),
+    )
+    postgres_host: str = Field(
+        default="localhost",
+        validation_alias=AliasChoices("DB_HOST", "POSTGRES_HOST", "postgres_host"),
+    )
+    postgres_port: int = Field(
+        default=5432,
+        validation_alias=AliasChoices("DB_PORT", "POSTGRES_PORT", "postgres_port"),
+    )
     # Tests drop every table in this database, so it must differ from POSTGRES_DB.
-    postgres_test_db: str = "nivora_test"
+    postgres_test_db: str = "personal_ai_agent_test"
     database_url: str = ""
     migration_database_url: str | None = None
     test_database_url: str | None = None
@@ -77,7 +93,7 @@ class Settings(BaseSettings):
     # base64 (url-safe) of 32 random bytes; encrypts stored Google tokens
     token_encryption_key: str = ""
     # Where the OAuth callback may send the browser back to (the app's deep links).
-    integration_return_prefixes: Annotated[list[str], NoDecode] = ["nivora://"]
+    integration_return_prefixes: Annotated[list[str], NoDecode] = ["personalaiagent://"]
 
     @field_validator("integration_return_prefixes", mode="before")
     @classmethod
@@ -97,7 +113,7 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_starttls: bool = False
-    smtp_from: str = "Nivora <no-reply@nivora.local>"
+    smtp_from: str = "Personal AI Agent <no-reply@personal-ai-agent.local>"
 
     # Notification Agent — push channel (Expo push service, delivers via FCM / APNs)
     expo_push_url: str = "https://exp.host/--/api/v2/push/send"
@@ -130,8 +146,8 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     whatsapp_access_token: str = ""
     whatsapp_api_version: str = "v21.0"
-    whatsapp_template_alert: str = "nivora_alert"
-    whatsapp_template_code: str = "nivora_code"
+    whatsapp_template_alert: str = "personal_ai_agent_alert"
+    whatsapp_template_code: str = "personal_ai_agent_code"
     whatsapp_template_language: str = "en"
 
     # Model gateway: any OpenAI-compatible Chat Completions API (OpenAI, Ollama, LiteLLM…).
@@ -166,7 +182,8 @@ class Settings(BaseSettings):
             problems.append("DATABASE_URL still uses the example password")
         built = self.database_url == self._postgres_url(self.postgres_db)
         if built and len(self.postgres_password) < 12:
-            problems.append("POSTGRES_PASSWORD must be a strong password (12+ characters)")
+            problems.append("DB_PASSWORD (POSTGRES_PASSWORD) must be a strong password "
+                            "(12+ characters)")
         if not self.google_integration_redirect_uri.startswith("https://"):
             problems.append("GOOGLE_INTEGRATION_REDIRECT_URI must use https")
         if self.llm_base_url and not self.llm_base_url.startswith("https://"):

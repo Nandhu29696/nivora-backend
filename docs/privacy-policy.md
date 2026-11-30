@@ -1,10 +1,10 @@
-# Nivora privacy policy (draft)
+# Personal AI Agent privacy policy (draft)
 
-> **Draft for review.** This describes what the Nivora code in this repository actually does. Have it reviewed by someone qualified before you publish it. Replace the placeholders in square brackets.
+> **Draft for review.** This describes what the Personal AI Agent code in this repository actually does. Have it reviewed by someone qualified before you publish it. Replace the placeholders in square brackets.
 
 Last updated: [date]
 
-Nivora is a personal assistant app run by [operator name and address] ("we"). This policy explains what Nivora stores, why, who it is shared with, and how you can see or delete it.
+Personal AI Agent is a personal assistant app run by [operator name and address] ("we"). This policy explains what Personal AI Agent stores, why, who it is shared with, and how you can see or delete it.
 
 ## What we store
 
@@ -18,11 +18,11 @@ Nivora is a personal assistant app run by [operator name and address] ("we"). Th
 | Trips you plan: destination, dates, travellers, interests, notes | The Travel Agent | Until you delete the trip or your account |
 | News topics, keywords and muted words | Picking your news | Until you change them |
 | Alert settings, push notification token of your phone, and, if you turn on WhatsApp, your phone number | Sending you alerts on the channels you choose | Until you turn the channel off or delete your account |
-| If you connect Gmail: the sender, subject, date, labels and a short snippet of recent messages, and summaries Nivora writes | Sorting and summarising your email | 30 days, or until you disconnect Gmail |
+| If you connect Gmail: the sender, subject, date, labels and a short snippet of recent messages, and summaries Personal AI Agent writes | Sorting and summarising your email | 30 days, or until you disconnect Gmail |
 | If you connect Google Calendar or Gmail: access tokens, encrypted with AES-256-GCM | Reading your calendar and email on your behalf | Until you disconnect, which also revokes access at Google |
 | A log of security-relevant events (for example "password changed") | Protecting your account | Until you delete your account |
 
-Nivora never stores the full body of your emails, never sends email, never books travel and never makes payments.
+Personal AI Agent never stores the full body of your emails, never sends email, never books travel and never makes payments.
 
 ## Who we share data with
 
@@ -44,7 +44,7 @@ In the app, under **Settings → Account**:
 
 - **Email me a copy of my data**: sends a JSON file of everything listed above, minus secrets such as password hashes and tokens.
 - **Change password** and **Sign out of all devices**.
-- **Delete account**: permanently deletes your account and all of the data above straight away, and revokes Nivora's access to your Google account.
+- **Delete account**: permanently deletes your account and all of the data above straight away, and revokes Personal AI Agent's access to your Google account.
 
 You can disconnect Google Calendar or Gmail in Settings at any time, and turn off any alert channel under Alerts.
 
@@ -56,11 +56,11 @@ Passwords are hashed with Argon2id. Google tokens are encrypted. Connections to 
 
 ## Google user data
 
-Nivora's use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+Personal AI Agent's use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
 
 ## Children
 
-Nivora is not intended for children under [13 / 16].
+Personal AI Agent is not intended for children under [13 / 16].
 
 ## Changes
 

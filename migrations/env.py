@@ -16,7 +16,7 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    # Migrations run as the admin role, which owns the schema. The API uses nivora_app.
+    # Migrations run as the admin role, which owns the schema. The API uses personal_ai_agent_app.
     override = os.environ.get("ALEMBIC_DATABASE_URL")
     settings = get_settings()
     return override or settings.migration_database_url or settings.database_url

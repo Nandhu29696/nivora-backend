@@ -112,7 +112,7 @@ async def refresh(db: AsyncSession, now: datetime, force: bool = False) -> int:
     known_urls = {src["url"] for story in recent for src in story.sources}
 
     sem = asyncio.Semaphore(6)
-    headers = {"User-Agent": "NivoraNews/0.1 (+personal news digest)"}
+    headers = {"User-Agent": "PersonalAIAgentNews/0.1 (+personal news digest)"}
     async with httpx.AsyncClient(timeout=15, transport=transport, headers=headers) as client:
         async def one(topic: str, feed: Feed) -> tuple[str, list[Item]]:
             async with sem:

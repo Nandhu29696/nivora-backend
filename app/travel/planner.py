@@ -129,7 +129,7 @@ def packing_list(*, nights: int, interests: list[str], international: bool,
 
 def booking_links(*, destination: str, start: date, end: date, travellers: int,
                   home: str | None) -> list[dict[str, str]]:
-    """Searches on provider sites. The user books there; Nivora never books or pays."""
+    """Searches on provider sites. The user books there; Personal AI Agent never books or pays."""
     city = short_name(destination)
     s, e = start.isoformat(), end.isoformat()
     links = [

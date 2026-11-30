@@ -1,9 +1,9 @@
 """WhatsApp Cloud API (Meta) for the Notification Agent.
 
-Business-initiated messages must use templates approved in WhatsApp Manager. Nivora uses
+Business-initiated messages must use templates approved in WhatsApp Manager. Personal AI Agent uses
 two, each with one body variable {{1}}:
-  nivora_code  — "Your Nivora code is {{1}}. It expires in 10 minutes."
-  nivora_alert — "{{1}}"   (the alert title and text)
+  personal_ai_agent_code  — "Your Personal AI Agent code is {{1}}. It expires in 10 minutes."
+  personal_ai_agent_alert — "{{1}}"   (the alert title and text)
 A number is only messaged after its owner proves it with a code (explicit opt-in).
 """
 
