@@ -1,25 +1,29 @@
 """Admin area: users, roles and account status. Every route requires the admin role."""
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, distinct, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, require_role
 from app.auth import roles
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models import (
+    Approval,
     AuditLog,
     AuthSession,
     JobExecution,
     JobRun,
+    Notification,
     OAuthIdentity,
     RequestLog,
     Role,
+    Task,
     User,
     UserRole,
     WorkerHeartbeat,
@@ -57,6 +61,42 @@ class Stats(BaseModel):
     active_last_7_days: int
     disabled: int
     admins: int
+
+
+class DayCount(BaseModel):
+    day: date
+    users: int
+
+
+class AgentUsage(BaseModel):
+    agent: str
+    count: int
+
+
+class HealthItem(BaseModel):
+    name: str
+    state: Literal["ok", "warn", "down", "off"]
+    detail: str
+
+
+class Overview(BaseModel):
+    users: int
+    new_users_7d: int
+    active_7d: int
+    admins: int
+    disabled: int
+    approvals_pending: int
+    approvals_decided_7d: int
+    approvals_approved_7d: int
+    alerts_7d: int
+    alerts_delivered_7d: int
+    errors_24h: int
+    signins: list[DayCount]
+    agent_usage: list[AgentUsage]
+    health: list[HealthItem]
+
+
+AGENTS = ("task", "notification", "weather", "email", "news", "travel")
 
 
 class RoleChange(BaseModel):
@@ -151,6 +191,110 @@ async def stats(_: CurrentUser = Depends(admin_only),
         active_last_7_days=await db.scalar(count.where(User.last_login_at >= week_ago)) or 0,
         disabled=await db.scalar(count.where(User.status != "active")) or 0,
         admins=await roles.admin_count(db),
+    )
+
+
+async def _channel_failures(db: AsyncSession, channel: str, since: datetime) -> int:
+    return await db.scalar(
+        select(func.count()).select_from(Notification).where(
+            Notification.created_at >= since,
+            Notification.results[channel]["ok"].astext == "false",
+        )) or 0
+
+
+async def _health(db: AsyncSession, now: datetime) -> list[HealthItem]:
+    items = [HealthItem(name="API", state="ok", detail="Responding")]
+    version = None
+    if (await db.execute(text("SELECT to_regclass('alembic_version')"))).scalar():
+        version = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar()
+    items.append(HealthItem(name="Database", state="ok",
+                            detail=f"Migration {version}" if version else "Connected"))
+
+    beat = await db.scalar(select(WorkerHeartbeat)
+                           .order_by(WorkerHeartbeat.last_seen_at.desc()).limit(1))
+    if beat is None:
+        items.append(HealthItem(name="Worker", state="down", detail="No heartbeat yet"))
+    else:
+        age = int((now - beat.last_seen_at).total_seconds())
+        online = beat.status == "running" and age <= max(60, beat.poll_seconds * 3)
+        ago = f"{age} s ago" if age < 120 else f"{age // 60} min ago"
+        items.append(HealthItem(name="Worker", state="ok" if online else "down",
+                                detail=f"Last seen {ago}"))
+
+    failing = await db.scalar(select(func.count()).select_from(JobRun)
+                              .where(JobRun.last_status == "failed")) or 0
+    items.append(HealthItem(name="Background jobs", state="warn" if failing else "ok",
+                            detail=f"{failing} failing" if failing else "All passing"))
+
+    day_ago = now - timedelta(days=1)
+    for channel, label in (("push", "Push"), ("email", "Email delivery")):
+        failed = await _channel_failures(db, channel, day_ago)
+        items.append(HealthItem(name=label, state="warn" if failed else "ok",
+                                detail=f"{failed} failed today" if failed else "OK"))
+
+    settings = get_settings()
+    if settings.whatsapp_access_token and settings.whatsapp_phone_number_id:
+        failed = await _channel_failures(db, "whatsapp", day_ago)
+        items.append(HealthItem(name="WhatsApp", state="warn" if failed else "ok",
+                                detail=f"{failed} failed today" if failed else "OK"))
+    else:
+        items.append(HealthItem(name="WhatsApp", state="off", detail="Not set up"))
+    return items
+
+
+@router.get("/overview", response_model=Overview)
+async def overview(_: CurrentUser = Depends(admin_only),
+                   db: AsyncSession = Depends(get_db)) -> Overview:
+    """Everything the admin overview screen shows, in one request."""
+    now = utcnow()
+    week_ago, day_ago = now - timedelta(days=7), now - timedelta(days=1)
+    count_users = select(func.count()).select_from(User)
+
+    def count(model, *where):  # type: ignore[no-untyped-def]
+        return db.scalar(select(func.count()).select_from(model).where(*where))
+
+    # Distinct people signing in per day, from the audit log, for the last 14 days.
+    first_day = (now - timedelta(days=13)).date()
+    day = func.date(AuditLog.created_at)
+    rows = (await db.execute(
+        select(day, func.count(distinct(AuditLog.owner_user_id)))
+        .where(AuditLog.action == "auth.sign_in", day >= first_day)
+        .group_by(day))).all()
+    by_day = {d: n for d, n in rows}
+    signins = [DayCount(day=first_day + timedelta(days=i),
+                        users=by_day.get(first_day + timedelta(days=i), 0)) for i in range(14)]
+
+    # Agent activity this week: tasks created, approvals proposed and alerts raised by each agent.
+    usage = dict.fromkeys(AGENTS, 0)
+    for column, model in ((Task.source_agent, Task), (Approval.agent, Approval),
+                          (Notification.source_agent, Notification)):
+        for agent, n in (await db.execute(
+                select(column, func.count()).where(model.created_at >= week_ago)
+                .group_by(column))).all():
+            if agent in usage:
+                usage[agent] += n
+
+    decided = Approval.decided_at >= week_ago
+    return Overview(
+        users=await db.scalar(count_users) or 0,
+        new_users_7d=await db.scalar(count_users.where(User.created_at >= week_ago)) or 0,
+        active_7d=await db.scalar(count_users.where(User.last_login_at >= week_ago)) or 0,
+        admins=await roles.admin_count(db),
+        disabled=await db.scalar(count_users.where(User.status != "active")) or 0,
+        approvals_pending=await count(Approval, Approval.status == "proposed") or 0,
+        approvals_decided_7d=await count(Approval, decided) or 0,
+        approvals_approved_7d=await count(
+            Approval, decided, Approval.status.in_(("approved", "executed"))) or 0,
+        alerts_7d=await count(Notification, Notification.created_at >= week_ago) or 0,
+        alerts_delivered_7d=await count(
+            Notification, Notification.created_at >= week_ago,
+            Notification.status.in_(("sent", "partial"))) or 0,
+        errors_24h=await count(RequestLog, RequestLog.occurred_at >= day_ago,
+                               RequestLog.status_code >= 500) or 0,
+        signins=signins,
+        agent_usage=sorted((AgentUsage(agent=a, count=n) for a, n in usage.items()),
+                           key=lambda u: -u.count),
+        health=await _health(db, now),
     )
 
 
