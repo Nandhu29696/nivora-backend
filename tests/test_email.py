@@ -23,6 +23,7 @@ from app.services import approvals, llm
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
 COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+IDENTITY = "openid email"
 
 
 # ---------- triage (pure) ----------
@@ -66,6 +67,8 @@ class FakeGmail:
         self.new_ids: list[str] = []
         self.history_expired = False
         self.forbid = False
+        self.api_disabled = False
+        self.connected_email = "alex@example.com"
         self.drafts: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -76,12 +79,18 @@ class FakeGmail:
             if form["grant_type"] == ["authorization_code"]:
                 return httpx.Response(200, json={
                     "access_token": "at", "expires_in": 3600, "refresh_token": "rt",
-                    "scope": f"{READ} {COMPOSE}"})
+                    "scope": f"{IDENTITY} {READ} {COMPOSE}"})
             return httpx.Response(200, json={"access_token": "at2", "expires_in": 3600})
         if url.startswith(google.REVOKE_URL):
             return httpx.Response(200)
+        if url.startswith(google.USERINFO_URL):
+            return httpx.Response(200, json={
+                "email": self.connected_email, "email_verified": True})
         if self.forbid and url.startswith(gmail.BASE):
             return httpx.Response(403)
+        if self.api_disabled and url.startswith(gmail.BASE):
+            return httpx.Response(403, json={"error": {
+                "errors": [{"reason": "accessNotConfigured"}]}})
         if path.endswith("/profile"):
             return httpx.Response(200, json={"historyId": "100"})
         if path.endswith("/messages"):
@@ -146,7 +155,7 @@ async def _connect_and_sync(client: AsyncClient, h: dict, db_session_factory) ->
     res = await client.post("/api/v1/integrations/google/gmail/connect", headers=h,
                             json={"return_to": "personalaiagent://integrations"})
     q = parse_qs(urlparse(res.json()["authorization_url"]).query)
-    assert q["scope"] == [f"{READ} {COMPOSE}"]
+    assert q["scope"] == [f"{IDENTITY} {READ} {COMPOSE}"]
     back = await client.get("/api/v1/integrations/google/callback",
                             params={"state": q["state"][0], "code": "c"})
     assert "status=connected" in back.headers["location"]
@@ -163,6 +172,9 @@ async def test_initial_sync_stores_metadata_only(
     await _connect_and_sync(client, h, db_session_factory)
     overview = (await client.get("/api/v1/email/overview", headers=h)).json()
     assert overview["status"] == "active"
+    integrations = (await client.get("/api/v1/integrations", headers=h)).json()
+    gmail_connection = next(item for item in integrations if item["service"] == "gmail")
+    assert gmail_connection["connected_email"] == "alex@example.com"
     assert overview["counts"]["needs_reply"] == 1 and overview["counts"]["bills"] == 1
     msgs = (await client.get("/api/v1/email/messages?category=needs_reply", headers=h)).json()
     assert msgs[0]["from_name"] == "Sam Lee" and msgs[0]["subject"] == "Q1 planning"
@@ -170,6 +182,28 @@ async def test_initial_sync_stores_metadata_only(
     assert set(EmailMessage.__table__.columns.keys()).isdisjoint({"body", "text", "html"})
     async with db_session_factory() as db:  # first sync never notifies
         assert await db.scalar(select(func.count()).select_from(Notification)) == 0
+
+
+async def test_reconnect_then_sync_fetches_latest_email(
+    client: AsyncClient, fake_gmail: FakeGmail, db_session_factory
+) -> None:
+    h = await _login(client)
+    await _connect_and_sync(client, h, db_session_factory)
+    fake_gmail.messages["m4"] = _meta(
+        "m4", "t4", "Priya <priya@work.example>", "Latest update", "New message", days_ago=0)
+
+    connect = await client.post("/api/v1/integrations/google/gmail/connect", headers=h,
+                                json={"return_to": "personalaiagent://integrations"})
+    assert connect.status_code == 200
+    params = parse_qs(urlparse(connect.json()["authorization_url"]).query)
+    callback = await client.get("/api/v1/integrations/google/callback",
+                                params={"state": params["state"][0], "code": "c"})
+    assert "status=connected" in callback.headers["location"]
+
+    synced = await client.post("/api/v1/email/sync", headers=h)
+    assert synced.status_code == 200 and synced.json()["new_messages"] == 1
+    messages = (await client.get("/api/v1/email/messages", headers=h)).json()
+    assert any(message["subject"] == "Latest update" for message in messages)
 
 
 async def test_incremental_sync_notifies_new_reply_needed(
@@ -207,6 +241,20 @@ async def test_revoked_gmail_needs_reconnect(
     await client.post("/api/v1/email/sync", headers=h)
     overview = (await client.get("/api/v1/email/overview", headers=h)).json()
     assert overview["status"] == "needs_reauth"
+
+
+async def test_disabled_gmail_api_is_not_misreported_as_expired_access(
+    client: AsyncClient, fake_gmail: FakeGmail, db_session_factory
+) -> None:
+    h = await _login(client)
+    await _connect_and_sync(client, h, db_session_factory)
+    fake_gmail.api_disabled = True
+
+    res = await client.post("/api/v1/email/sync", headers=h)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "active"
+    assert "Enable the Gmail API" in data["last_error"]
 
 
 async def test_other_users_see_nothing(

@@ -1,11 +1,12 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_current_user
-from app.auth import google_oidc, passwords
+from app.auth import google_oidc, passwords, roles, web_cookie
 from app.auth.errors import AuthError
 from app.auth.session_service import (
     IssuedTokens,
@@ -18,7 +19,7 @@ from app.auth.session_service import (
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.ratelimit import rate_limit
-from app.models import AuthSession
+from app.models import AuthSession, User
 from app.models.base import utcnow
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -34,13 +35,27 @@ from app.schemas.auth import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _pair(tokens: IssuedTokens) -> TokenPair:
+async def _pair(db: AsyncSession, tokens: IssuedTokens, request: Request,
+                response: Response) -> TokenPair:
+    user = UserOut.model_validate(tokens.user)
+    user.roles = await roles.names_for(db, tokens.user.id)
+    web = web_cookie.is_web(request)
+    if web:
+        web_cookie.set_refresh(response, tokens.refresh_token)
     return TokenPair(
         access_token=tokens.access_token,
-        refresh_token=tokens.refresh_token,
+        refresh_token=None if web else tokens.refresh_token,
         expires_in=tokens.expires_in,
-        user=UserOut.model_validate(tokens.user),
+        user=user,
     )
+
+
+async def _signed_in(db: AsyncSession, user: User, device_label: str | None,
+                     request: Request, response: Response) -> TokenPair:
+    try:
+        return await _pair(db, await start_session(db, user, device_label), request, response)
+    except AuthError as exc:  # disabled account
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
 
 
 def _unauthorized(exc: AuthError) -> HTTPException:
@@ -50,7 +65,8 @@ def _unauthorized(exc: AuthError) -> HTTPException:
 @router.post("/google", response_model=TokenPair,
              dependencies=[Depends(rate_limit("google", 20, 60))])
 async def sign_in_with_google(
-    body: GoogleSignInRequest, db: AsyncSession = Depends(get_db)
+    body: GoogleSignInRequest, request: Request, response: Response,
+    db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
     """Exchange a Google ID token from the mobile app for a Personal AI Agent session."""
     try:
@@ -68,12 +84,13 @@ async def sign_in_with_google(
         display_name=identity.name,
         avatar_url=identity.picture,
     )
-    return _pair(await start_session(db, user, body.device_label))
+    return await _signed_in(db, user, body.device_label, request, response)
 
 
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED,
              dependencies=[Depends(rate_limit("register", 5, 600))])
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
+async def register(body: RegisterRequest, request: Request, response: Response,
+                   db: AsyncSession = Depends(get_db)) -> TokenPair:
     """Create an email + password account and sign in."""
     try:
         user = await passwords.register(db, body.email, body.password, body.display_name)
@@ -81,17 +98,18 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)) ->
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except AuthError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    return _pair(await start_session(db, user, body.device_label))
+    return await _signed_in(db, user, body.device_label, request, response)
 
 
 @router.post("/login", response_model=TokenPair,
              dependencies=[Depends(rate_limit("login", 10, 60))])
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
+async def login(body: LoginRequest, request: Request, response: Response,
+                db: AsyncSession = Depends(get_db)) -> TokenPair:
     try:
         user = await passwords.authenticate(db, body.email, body.password)
     except AuthError as exc:
         raise _unauthorized(exc) from exc
-    return _pair(await start_session(db, user, body.device_label))
+    return await _signed_in(db, user, body.device_label, request, response)
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT,
@@ -120,7 +138,8 @@ async def change_password(
 
 
 @router.post("/dev-login", response_model=TokenPair, include_in_schema=False)
-async def dev_login(body: DevLoginRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
+async def dev_login(body: DevLoginRequest, request: Request, response: Response,
+                    db: AsyncSession = Depends(get_db)) -> TokenPair:
     """Local-only sign-in without Google, so the app runs in Expo Go. 404 everywhere else."""
     if not get_settings().dev_login_allowed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -133,27 +152,41 @@ async def dev_login(body: DevLoginRequest, db: AsyncSession = Depends(get_db)) -
         display_name=body.display_name,
         avatar_url=None,
     )
-    return _pair(await start_session(db, user, body.device_label))
+    return await _signed_in(db, user, body.device_label, request, response)
 
 
 @router.post("/refresh", response_model=TokenPair,
              dependencies=[Depends(rate_limit("refresh", 30, 60))])
-async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)) -> TokenPair:
+async def refresh(request: Request, response: Response, body: RefreshRequest | None = None,
+                  db: AsyncSession = Depends(get_db)) -> TokenPair | JSONResponse:
+    """Phone: refresh token in the body. Web: from the httpOnly cookie (needs X-Client: web)."""
+    raw = (body.refresh_token if body else None) or web_cookie.read_refresh(request)
+    if not raw:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in to continue")
     try:
-        return _pair(await rotate_session(db, body.refresh_token))
+        return await _pair(db, await rotate_session(db, raw), request, response)
     except AuthError as exc:
+        if web_cookie.is_web(request):
+            # A dead session: answer 401 and drop the cookie so the browser stops sending it.
+            failed = JSONResponse({"detail": str(exc)}, status_code=status.HTTP_401_UNAUTHORIZED)
+            web_cookie.clear_refresh(failed)
+            return failed
         raise _unauthorized(exc) from exc
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
-    current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    response: Response, current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     await revoke_session(db, current.session)
+    web_cookie.clear_refresh(response)
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all(
-    current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    response: Response, current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     await revoke_all_sessions(db, current.user.id)
+    web_cookie.clear_refresh(response)

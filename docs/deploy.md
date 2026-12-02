@@ -88,6 +88,21 @@ curl https://api.example.com/health/db        # {"status":"ok"}
 - **App:** in personal-ai-agent-mobile's `eas.json`, set `EXPO_PUBLIC_API_BASE_URL` to `https://api.example.com` for the `preview` and `production` profiles. Then build: `npx eas-cli@latest build --profile preview --platform android` gives an APK you can install on any phone.
 - **Google Cloud:** on the Web OAuth client, add the redirect URI `https://api.example.com/api/v1/integrations/google/callback`. `init-env.sh` already set the same value as `GOOGLE_INTEGRATION_REDIRECT_URI`.
 
+## 8. Publish the website
+
+The website and the API share one domain: the site at `/`, the API at `/api`. Caddy routes them, so no CORS setup is needed and the web sign-in cookie stays on one origin.
+
+On your computer, in the mobile repository:
+
+```bash
+scripts/build-web.sh https://api.example.com      # your DOMAIN; builds dist/ for it
+rsync -a --delete dist/ you@server:~/personal-ai-agent-backend/deploy/web/
+```
+
+The site is live straight away; there's no restart needed. Caddy serves the pages with a strict Content-Security-Policy, caches the hashed script files for a year, and sends every other path to the app, which shows its own 404 page for unknown ones. `robots.txt`, `sitemap.xml` and link-preview tags are generated for your domain.
+
+On the website, sign-in uses a secure, httpOnly, same-site cookie instead of storing anything in the browser. The phone app is unchanged. Leave `REFRESH_COOKIE_DOMAIN` empty when the site and API share a domain, as here.
+
 ## Everyday operations
 
 All commands run in the `personal-ai-agent-backend` folder. To shorten them:

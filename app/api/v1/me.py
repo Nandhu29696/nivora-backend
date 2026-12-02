@@ -2,13 +2,13 @@ from datetime import datetime
 from typing import Any
 
 import aiosmtplib
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_current_user
-from app.auth import passwords
+from app.auth import passwords, roles, web_cookie
 from app.core.database import get_db
 from app.core.ratelimit import rate_limit
 from app.models import OAuthIdentity, Profile
@@ -32,12 +32,18 @@ class DeleteRequest(BaseModel):
     password: str | None = Field(default=None, max_length=128)
 
 
+async def user_out(db: AsyncSession, user) -> UserOut:  # type: ignore[no-untyped-def]
+    await db.refresh(user, ["profile"])
+    out = UserOut.model_validate(user)
+    out.roles = await roles.names_for(db, user.id)
+    return out
+
+
 @router.get("/me", response_model=UserOut)
 async def read_me(
     current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> UserOut:
-    await db.refresh(current.user, ["profile"])
-    return UserOut.model_validate(current.user)
+    return await user_out(db, current.user)
 
 
 @router.patch("/me", response_model=UserOut)
@@ -49,17 +55,19 @@ async def update_me(
     """The app sends the phone's time zone so 'today' and quiet hours use local time."""
     if body.display_name is not None:
         current.user.display_name = body.display_name
-    if body.timezone is not None:
-        if not is_valid_zone(body.timezone):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown time zone")
+    if body.timezone is not None or body.phone is not None:
         profile = await db.get(Profile, current.user.id)
         if profile is None:
             profile = Profile(user_id=current.user.id)
             db.add(profile)
-        profile.timezone = body.timezone
+        if body.timezone is not None:
+            if not is_valid_zone(body.timezone):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown time zone")
+            profile.timezone = body.timezone
+        if body.phone is not None:
+            profile.phone = body.phone.strip() or None
     await db.commit()
-    await db.refresh(current.user, ["profile"])
-    return UserOut.model_validate(current.user)
+    return await user_out(db, current.user)
 
 
 @router.get("/me/account", response_model=AccountOut)
@@ -93,7 +101,8 @@ async def email_export(current: CurrentUser = Depends(get_current_user),
 
 @router.post("/me/delete", status_code=status.HTTP_204_NO_CONTENT,
              dependencies=[Depends(rate_limit("delete_account", 5, 600))])
-async def delete_me(body: DeleteRequest, current: CurrentUser = Depends(get_current_user),
+async def delete_me(body: DeleteRequest, response: Response,
+                    current: CurrentUser = Depends(get_current_user),
                     db: AsyncSession = Depends(get_db)) -> None:
     """Permanently delete the account and all its data. Revokes Google access first."""
     if body.confirm_email.strip().lower() != current.user.email.lower():
@@ -104,3 +113,4 @@ async def delete_me(body: DeleteRequest, current: CurrentUser = Depends(get_curr
                                                                    body.password):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Password is incorrect")
     await account.delete_account(db, current.user)
+    web_cookie.clear_refresh(response)

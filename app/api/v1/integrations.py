@@ -22,6 +22,8 @@ class IntegrationOut(BaseModel):
     granted_scopes: list[str] = []
     connected_at: datetime | None = None
     last_used_at: datetime | None = None
+    last_error: str | None = None
+    connected_email: str | None = None
 
 
 class ConnectRequest(BaseModel):
@@ -47,7 +49,9 @@ async def list_integrations(
             out.append(IntegrationOut(service=service, status=conn.status,  # type: ignore[arg-type]
                                       granted_scopes=conn.granted_scopes,
                                       connected_at=conn.connected_at,
-                                      last_used_at=conn.last_used_at))
+                                      last_used_at=conn.last_used_at,
+                                      last_error=conn.last_error,
+                                      connected_email=conn.connected_email))
     return out
 
 

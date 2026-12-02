@@ -1,11 +1,6 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	# The API is the only thing served. /docs is off in production.
-	reverse_proxy api:8000 {
-		header_up X-Forwarded-For {remote_host}
-	}
-
 	request_body {
 		max_size 1MB
 	}
@@ -13,6 +8,37 @@
 	header {
 		-Server
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	# The API (and its health checks). /docs is off in production.
+	@api path /api/* /health /health/*
+	handle @api {
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# The website: the exported web app in deploy/web (mobile repo: scripts/build-web.sh).
+	# Any path that isn't a file gets the app's index.html, and the app's router shows the
+	# right page (or its 404 page).
+	handle {
+		root * /srv/web
+
+		# File names under /_expo/static carry a content hash: cache them for a year.
+		@hashed path /_expo/static/* /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /_expo/static/* /assets/*
+		header @pages Cache-Control "no-cache"
+
+		# The app has no inline scripts. React Native Web adds inline styles; Inter comes from
+		# Google Fonts; the API is on this same origin.
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		header X-Frame-Options DENY
+
+		try_files {path} {path}.html /index.html
+		file_server
 	}
 
 	log {

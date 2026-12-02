@@ -22,6 +22,11 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     last_login_at: Mapped[datetime | None]
+    # Email + password sign-in (Argon2id). Empty for Google-only accounts.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    password_changed_at: Mapped[datetime | None]
+    failed_login_attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    locked_until: Mapped[datetime | None]
 
     profile: Mapped["Profile"] = relationship(back_populates="user", lazy="selectin")
 
@@ -34,7 +39,9 @@ class Profile(Base):
     )
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     language: Mapped[str] = mapped_column(String(16), default="en")
+    phone: Mapped[str | None] = mapped_column(String(20))
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime | None] = mapped_column(onupdate=utcnow)
 
     user: Mapped[User] = relationship(back_populates="profile")
 
@@ -78,18 +85,26 @@ class AuthSession(Base):
     revoked_at: Mapped[datetime | None]
 
 
-class PasswordCredential(Base):
-    """Email + password sign-in. Kept apart from users so Google-only accounts have none."""
+class Role(Base):
+    """A named set of permissions: "user" (everyone) and "admin"."""
 
-    __tablename__ = "password_credentials"
+    __tablename__ = "roles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(32), unique=True)
+    description: Mapped[str] = mapped_column(String(200), default="")
+
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
 
     user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
-    )
-    password_hash: Mapped[str] = mapped_column(String(255))  # Argon2id
-    failed_attempts: Mapped[int] = mapped_column(default=0)
-    locked_until: Mapped[datetime | None]
-    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role_id: Mapped[int] = mapped_column(
+        ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))
+    granted_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class AuditLog(Base):

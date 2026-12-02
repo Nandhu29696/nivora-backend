@@ -95,11 +95,12 @@ async def messages(category: Category | None = Query(None),
 @router.post("/sync")
 async def sync_now(current: CurrentUser = Depends(get_current_user),
                    db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    conn = await get_connection(db, current.user.id, "gmail")
+    user_id = current.user.id
+    conn = await get_connection(db, user_id, "gmail")
     if conn is None or conn.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "Connect Gmail in Settings first")
     new = await email.sync(db, conn, utcnow())
-    return {"new_messages": new, **await email.overview(db, current.user.id)}
+    return {"new_messages": new, **await email.overview(db, user_id)}
 
 
 @router.get("/threads/{thread_id}/summary", response_model=InsightOut)

@@ -45,3 +45,16 @@ async def get_current_user(
     if user is None or user.status != "active":
         raise _UNAUTHORIZED
     return CurrentUser(user=user, session=session)
+
+
+def require_role(name: str):  # type: ignore[no-untyped-def]
+    """Dependency: the signed-in user must have this role. Checked on the server, always."""
+    from app.auth import roles
+
+    async def dependency(current: CurrentUser = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)) -> CurrentUser:
+        if not await roles.has_role(db, current.user.id, name):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have access to this")
+        return current
+
+    return dependency

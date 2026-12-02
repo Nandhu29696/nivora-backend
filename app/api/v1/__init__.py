@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    admin,
     agents,
     approvals,
     assistant,
@@ -28,3 +29,4 @@ router.include_router(email.router)
 router.include_router(news.router)
 router.include_router(travel.router)
 router.include_router(assistant.router)
+router.include_router(admin.router)

@@ -33,7 +33,8 @@ class ChangePasswordRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str = Field(min_length=20)
+    # Phone app: sent in the body. Web app: omitted; read from the httpOnly cookie instead.
+    refresh_token: str | None = Field(default=None, min_length=20)
 
 
 class ProfileOut(BaseModel):
@@ -41,6 +42,7 @@ class ProfileOut(BaseModel):
 
     timezone: str
     language: str
+    phone: str | None = None
 
 
 class UserOut(BaseModel):
@@ -52,11 +54,13 @@ class UserOut(BaseModel):
     display_name: str | None
     avatar_url: str | None
     profile: ProfileOut | None = None
+    roles: list[str] = []
 
 
 class TokenPair(BaseModel):
     access_token: str
-    refresh_token: str
+    # Phone app only. For web requests (X-Client: web) it is set as an httpOnly cookie instead.
+    refresh_token: str | None
     token_type: str = "bearer"  # noqa: S105 - OAuth token type, not a secret
     expires_in: int
     user: UserOut

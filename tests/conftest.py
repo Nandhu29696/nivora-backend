@@ -28,15 +28,20 @@ from app.core.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 
+app.state.telemetry_session_factory = None
+
 TEST_DB_URL = get_settings().test_database_url
 
 
 async def _prepare_schema(url: str) -> None:
     engine = create_async_engine(url, poolclass=NullPool)
     async with engine.begin() as conn:
+        # A clean schema each run, so tables left by older versions can't get in the way.
+        # Only ever the test database: settings refuse to point it at the app database.
+        await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
-        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
 
@@ -85,5 +90,5 @@ async def plain_client() -> AsyncIterator[AsyncClient]:
 
 @pytest.fixture(autouse=True)
 def _fresh_rate_limits() -> None:
-    """Every test starts with empty rate-limit counters (they're per process)."""
+    """Every test starts with empty counters and doesn't write telemetry to the app database."""
     ratelimit.reset()

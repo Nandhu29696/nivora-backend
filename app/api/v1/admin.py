@@ -1,0 +1,354 @@
+"""Admin area: users, roles and account status. Every route requires the admin role."""
+
+import uuid
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import CurrentUser, require_role
+from app.auth import roles
+from app.core.database import get_db
+from app.models import (
+    AuditLog,
+    AuthSession,
+    JobExecution,
+    JobRun,
+    OAuthIdentity,
+    RequestLog,
+    Role,
+    User,
+    UserRole,
+    WorkerHeartbeat,
+)
+from app.models.base import utcnow
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+admin_only = require_role(roles.ADMIN)
+
+
+class AdminUser(BaseModel):
+    id: uuid.UUID
+    email: str
+    display_name: str | None
+    status: str
+    roles: list[str]
+    sign_in_methods: list[str]
+    created_at: datetime
+    last_login_at: datetime | None
+
+
+class UserPage(BaseModel):
+    total: int
+    users: list[AdminUser]
+
+
+class RoleOut(BaseModel):
+    name: str
+    description: str
+    users: int
+
+
+class Stats(BaseModel):
+    users: int
+    active_last_7_days: int
+    disabled: int
+    admins: int
+
+
+class RoleChange(BaseModel):
+    role: str
+    grant: bool
+
+
+class StatusChange(BaseModel):
+    status: Literal["active", "disabled"]
+
+
+class JobStatusOut(BaseModel):
+    name: str
+    last_run_at: datetime | None
+    last_started_at: datetime | None
+    last_completed_at: datetime | None
+    last_duration_ms: int | None
+    last_status: str | None
+    last_result_count: int | None
+    last_error_type: str | None
+
+
+class JobExecutionOut(BaseModel):
+    id: uuid.UUID
+    job_name: str
+    started_at: datetime
+    completed_at: datetime
+    duration_ms: int
+    status: str
+    result_count: int
+    error_type: str | None
+
+
+class WorkerStatusOut(BaseModel):
+    worker_id: str
+    started_at: datetime
+    last_seen_at: datetime
+    poll_seconds: int
+    status: str
+    online: bool
+
+
+class OperationsOut(BaseModel):
+    jobs: list[JobStatusOut]
+    recent_runs: list[JobExecutionOut]
+    workers: list[WorkerStatusOut]
+
+
+class AuditEventOut(BaseModel):
+    id: uuid.UUID
+    owner_user_id: uuid.UUID | None
+    owner_email: str | None
+    actor: str
+    action: str
+    target: str | None
+    created_at: datetime
+
+
+class RequestLogOut(BaseModel):
+    id: uuid.UUID
+    request_id: str
+    method: str
+    path: str
+    status_code: int
+    duration_ms: int
+    occurred_at: datetime
+
+
+async def _row(db: AsyncSession, user: User) -> AdminUser:
+    methods = (await db.scalars(select(OAuthIdentity.provider)
+                                .where(OAuthIdentity.user_id == user.id))).all()
+    return AdminUser(id=user.id, email=user.email, display_name=user.display_name,
+                     status=user.status, roles=await roles.names_for(db, user.id),
+                     sign_in_methods=sorted(set(methods)), created_at=user.created_at,
+                     last_login_at=user.last_login_at)
+
+
+async def _user_or_404(db: AsyncSession, user_id: uuid.UUID) -> User:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    return user
+
+
+@router.get("/stats", response_model=Stats)
+async def stats(_: CurrentUser = Depends(admin_only),
+                db: AsyncSession = Depends(get_db)) -> Stats:
+    week_ago = utcnow() - timedelta(days=7)
+    count = select(func.count()).select_from(User)
+    return Stats(
+        users=await db.scalar(count) or 0,
+        active_last_7_days=await db.scalar(count.where(User.last_login_at >= week_ago)) or 0,
+        disabled=await db.scalar(count.where(User.status != "active")) or 0,
+        admins=await roles.admin_count(db),
+    )
+
+
+@router.get("/operations", response_model=OperationsOut)
+async def operations(_: CurrentUser = Depends(admin_only),
+                     db: AsyncSession = Depends(get_db)) -> OperationsOut:
+    jobs = (await db.scalars(select(JobRun).order_by(JobRun.name))).all()
+    recent_runs = (await db.scalars(
+        select(JobExecution).order_by(JobExecution.started_at.desc()).limit(50)
+    )).all()
+    now = utcnow()
+    heartbeats = (await db.scalars(
+        select(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).limit(50)
+    )).all()
+    workers = [
+        WorkerStatusOut(
+            worker_id=row.worker_id,
+            started_at=row.started_at,
+            last_seen_at=row.last_seen_at,
+            poll_seconds=row.poll_seconds,
+            status=row.status,
+            online=(
+                row.status == "running"
+                and row.last_seen_at >= now - timedelta(seconds=max(60, row.poll_seconds * 3))
+            ),
+        )
+        for row in heartbeats
+    ]
+    return OperationsOut(
+        jobs=[
+            JobStatusOut(
+                name=row.name,
+                last_run_at=row.last_run_at,
+                last_started_at=row.last_started_at,
+                last_completed_at=row.last_completed_at,
+                last_duration_ms=row.last_duration_ms,
+                last_status=row.last_status,
+                last_result_count=row.last_result_count,
+                last_error_type=row.last_error_type,
+            )
+            for row in jobs
+        ],
+        recent_runs=[
+            JobExecutionOut(
+                id=row.id,
+                job_name=row.job_name,
+                started_at=row.started_at,
+                completed_at=row.completed_at,
+                duration_ms=row.duration_ms,
+                status=row.status,
+                result_count=row.result_count,
+                error_type=row.error_type,
+            )
+            for row in recent_runs
+        ],
+        workers=workers,
+    )
+
+
+@router.get("/audit", response_model=list[AuditEventOut])
+async def audit_events(
+    q: str | None = Query(None, max_length=100),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    _: CurrentUser = Depends(admin_only),
+    db: AsyncSession = Depends(get_db),
+) -> list[AuditEventOut]:
+    query = select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.owner_user_id)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.where(or_(
+            User.email.ilike(like),
+            AuditLog.actor.ilike(like),
+            AuditLog.action.ilike(like),
+            AuditLog.target.ilike(like),
+        ))
+    rows = (await db.execute(
+        query.order_by(AuditLog.created_at.desc()).limit(limit).offset(offset)
+    )).all()
+    return [
+        AuditEventOut(
+            id=event.id,
+            owner_user_id=event.owner_user_id,
+            owner_email=email,
+            actor=event.actor,
+            action=event.action,
+            target=event.target,
+            created_at=event.created_at,
+        )
+        for event, email in rows
+    ]
+
+
+@router.get("/request-logs", response_model=list[RequestLogOut])
+async def request_logs(
+    q: str | None = Query(None, max_length=100),
+    method: str | None = Query(None, max_length=10),
+    status_code: int | None = Query(None, ge=100, le=599),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    _: CurrentUser = Depends(admin_only),
+    db: AsyncSession = Depends(get_db),
+) -> list[RequestLogOut]:
+    retention_cutoff = utcnow() - timedelta(days=30)
+    await db.execute(delete(RequestLog).where(RequestLog.occurred_at < retention_cutoff))
+    await db.commit()
+    query = select(RequestLog).where(RequestLog.occurred_at >= retention_cutoff)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.where(or_(
+            RequestLog.path.ilike(like),
+            RequestLog.request_id.ilike(like),
+        ))
+    if method:
+        query = query.where(RequestLog.method == method.upper())
+    if status_code is not None:
+        query = query.where(RequestLog.status_code == status_code)
+    rows = (await db.scalars(
+        query.order_by(RequestLog.occurred_at.desc()).limit(limit).offset(offset)
+    )).all()
+    return [
+        RequestLogOut(
+            id=row.id,
+            request_id=row.request_id,
+            method=row.method,
+            path=row.path,
+            status_code=row.status_code,
+            duration_ms=row.duration_ms,
+            occurred_at=row.occurred_at,
+        )
+        for row in rows
+    ]
+
+
+@router.get("/users", response_model=UserPage)
+async def list_users(q: str | None = Query(None, max_length=100),
+                     role: str | None = Query(None, max_length=32),
+                     limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
+                     _: CurrentUser = Depends(admin_only),
+                     db: AsyncSession = Depends(get_db)) -> UserPage:
+    query = select(User)
+    if q:
+        like = f"%{q.strip()}%"
+        query = query.where(or_(User.email.ilike(like), User.display_name.ilike(like)))
+    if role:
+        query = query.where(User.id.in_(
+            select(UserRole.user_id).join(Role, Role.id == UserRole.role_id)
+            .where(Role.name == role)))
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    users = (await db.scalars(query.order_by(User.created_at.desc())
+                              .limit(limit).offset(offset))).all()
+    return UserPage(total=total, users=[await _row(db, u) for u in users])
+
+
+@router.get("/roles", response_model=list[RoleOut])
+async def list_roles(_: CurrentUser = Depends(admin_only),
+                     db: AsyncSession = Depends(get_db)) -> list[RoleOut]:
+    rows = (await db.execute(
+        select(Role, func.count(UserRole.user_id))
+        .outerjoin(UserRole, UserRole.role_id == Role.id)
+        .group_by(Role.id).order_by(Role.id))).all()
+    return [RoleOut(name=r.name, description=r.description, users=n) for r, n in rows]
+
+
+@router.post("/users/{user_id}/roles", response_model=AdminUser)
+async def change_role(user_id: uuid.UUID, body: RoleChange,
+                      current: CurrentUser = Depends(admin_only),
+                      db: AsyncSession = Depends(get_db)) -> AdminUser:
+    user = await _user_or_404(db, user_id)
+    try:
+        if body.grant:
+            await roles.grant(db, user, body.role, current.user.id)
+        else:
+            await roles.revoke(db, user, body.role, current.user.id)
+    except roles.RoleError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await db.commit()
+    return await _row(db, user)
+
+
+@router.post("/users/{user_id}/status", response_model=AdminUser)
+async def change_status(user_id: uuid.UUID, body: StatusChange,
+                        current: CurrentUser = Depends(admin_only),
+                        db: AsyncSession = Depends(get_db)) -> AdminUser:
+    user = await _user_or_404(db, user_id)
+    if body.status == "disabled":
+        if user.id == current.user.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "You can't disable your own account")
+        if await roles.has_role(db, user.id, roles.ADMIN) and await roles.admin_count(db) <= 1:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "There must always be at least one active admin")
+        # Sign them out everywhere now, not only when their access token expires.
+        await db.execute(update(AuthSession)
+                         .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+                         .values(revoked_at=utcnow()))
+    if user.status != body.status:
+        user.status = body.status
+        db.add(AuditLog(owner_user_id=user.id, actor=f"user:{current.user.id}",
+                        action=f"account.{body.status}"))
+    await db.commit()
+    return await _row(db, user)

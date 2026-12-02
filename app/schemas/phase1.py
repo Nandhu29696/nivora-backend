@@ -168,3 +168,5 @@ class DeviceRegister(BaseModel):
 class MeUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
     timezone: str | None = Field(default=None, max_length=64)
+    # Empty string clears it. Digits, spaces, dashes and a leading +.
+    phone: str | None = Field(default=None, max_length=20, pattern=r"^(\+?[0-9][0-9 \-]{5,18})?$")

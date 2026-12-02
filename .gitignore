@@ -18,7 +18,6 @@ htmlcov/
 
 # Local data
 var/
-backups/
 *.dump
 
 # Editors / OS / tools
@@ -29,5 +28,6 @@ backups/
 Thumbs.db
 .claude/settings.local.json
 
-# Database backups contain personal data: keep them out of git
-*.backup
+
+# The built website is copied here on the server, not committed
+deploy/web/

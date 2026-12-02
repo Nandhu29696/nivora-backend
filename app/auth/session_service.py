@@ -7,6 +7,7 @@ from datetime import timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import roles
 from app.auth.errors import AuthError
 from app.core.config import get_settings
 from app.core.security import create_access_token, hash_token, new_refresh_token
@@ -64,6 +65,7 @@ async def upsert_user_for_identity(
         )
         db.add(AuditLog(owner_user_id=user.id, actor="system", action="user.created",
                         details={"provider": provider}))
+        await roles.give_default_roles(db, user)
     user.last_login_at = now
     await db.flush()
     await db.refresh(user, ["profile"])
@@ -88,6 +90,9 @@ async def _new_session(
 
 
 async def start_session(db: AsyncSession, user: User, device_label: str | None) -> IssuedTokens:
+    if user.status != "active":
+        raise AuthError("This account is disabled. Contact an administrator.")
+    await roles.sync_on_sign_in(db, user)
     tokens = await _new_session(db, user, uuid.uuid4(), device_label)
     db.add(AuditLog(owner_user_id=user.id, actor="user", action="auth.sign_in",
                     details={"device": device_label}))
@@ -113,8 +118,10 @@ async def rotate_session(db: AsyncSession, raw_refresh: str) -> IssuedTokens:
     if current.expires_at <= now:
         raise AuthError("Session expired. Please sign in again.")
 
-    current.rotated_at = now
     user = await db.get_one(User, current.user_id)
+    if user.status != "active":
+        raise AuthError("This account is disabled. Contact an administrator.")
+    current.rotated_at = now
     await db.refresh(user, ["profile"])
     tokens = await _new_session(db, user, current.family_id, current.device_label)
     await db.commit()

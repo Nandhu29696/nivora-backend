@@ -3,6 +3,7 @@
 - Login errors are identical for "no such email" and "wrong password", and an unknown
   email still pays for one hash, so responses don't reveal who has an account.
 - 5 failed attempts lock the account for 15 minutes.
+- Passwords live on the users table (password_hash, empty for Google-only accounts).
 - Registering an email that already belongs to an account is refused, not merged, so
   nobody can pre-register someone else's email and later take over their Google account.
 """
@@ -16,8 +17,9 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import roles
 from app.auth.errors import AuthError
-from app.models import AuditLog, OAuthIdentity, PasswordCredential, Profile, User
+from app.models import AuditLog, OAuthIdentity, Profile, User
 from app.models.base import utcnow
 
 _hasher = PasswordHasher()  # Argon2id with the library's current recommended parameters
@@ -68,15 +70,16 @@ async def register(db: AsyncSession, email: str, password: str, display_name: st
     taken = await db.scalar(select(User.id).where(func.lower(User.email) == email.lower()))
     if taken:
         raise AuthError("An account with this email already exists. Sign in instead.")
+    now = utcnow()
     user = User(email=email, email_verified=False, display_name=display_name.strip() or None,
-                last_login_at=utcnow())
+                last_login_at=now, password_hash=await _hash(password), password_changed_at=now)
     db.add(user)
     await db.flush()
     db.add(Profile(user_id=user.id))
     db.add(OAuthIdentity(user_id=user.id, provider="password",
                          provider_subject=email.lower(), email_at_provider=email,
-                         last_used_at=utcnow()))
-    db.add(PasswordCredential(user_id=user.id, password_hash=await _hash(password)))
+                         last_used_at=now))
+    await roles.give_default_roles(db, user)
     db.add(AuditLog(owner_user_id=user.id, actor="user", action="user.registered",
                     details={"provider": "password"}))
     await db.flush()
@@ -89,28 +92,27 @@ async def authenticate(db: AsyncSession, email: str, password: str) -> User:
     identity = await db.scalar(select(OAuthIdentity).where(
         OAuthIdentity.provider == "password",
         OAuthIdentity.provider_subject == email.strip().lower()))
-    cred = await db.get(PasswordCredential, identity.user_id) if identity else None
-    if cred is None:
+    user = await db.get(User, identity.user_id) if identity else None
+    if user is None or user.password_hash is None:
         await _verify(_DUMMY_HASH, password)  # same cost as a real check
         raise AuthError(LOGIN_FAILED)
-    if cred.locked_until and cred.locked_until > now:
+    if user.locked_until and user.locked_until > now:
         raise AuthError("Too many attempts. Try again in a few minutes.")
 
-    if not await _verify(cred.password_hash, password):
-        cred.failed_attempts += 1
-        if cred.failed_attempts >= MAX_FAILED:
-            cred.locked_until = now + LOCK_FOR
-            cred.failed_attempts = 0
-            db.add(AuditLog(owner_user_id=cred.user_id, actor="system",
+    if not await _verify(user.password_hash, password):
+        user.failed_login_attempts += 1
+        if user.failed_login_attempts >= MAX_FAILED:
+            user.locked_until = now + LOCK_FOR
+            user.failed_login_attempts = 0
+            db.add(AuditLog(owner_user_id=user.id, actor="system",
                             action="auth.password_locked"))
         await db.commit()
         raise AuthError(LOGIN_FAILED)
 
-    cred.failed_attempts = 0
-    cred.locked_until = None
-    if _hasher.check_needs_rehash(cred.password_hash):
-        cred.password_hash = await _hash(password)
-    user = await db.get_one(User, cred.user_id)
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    if _hasher.check_needs_rehash(user.password_hash):
+        user.password_hash = await _hash(password)
     if user.status != "active":
         raise AuthError(LOGIN_FAILED)
     identity.last_used_at = now
@@ -120,22 +122,29 @@ async def authenticate(db: AsyncSession, email: str, password: str) -> User:
     return user
 
 
-async def change_password(db: AsyncSession, user: User, current: str, new: str) -> None:
-    cred = await db.get(PasswordCredential, user.id)
-    if cred is None or not await _verify(cred.password_hash, current):
-        raise AuthError("Current password is incorrect")
+async def set_password(db: AsyncSession, user: User, new: str) -> None:
+    """Set a password (policy-checked) without the current one: admin CLI and new accounts."""
     check_policy(new, user.email)
-    cred.password_hash = await _hash(new)
+    user.password_hash = await _hash(new)
+    user.password_changed_at = utcnow()
+    user.failed_login_attempts = 0
+    user.locked_until = None
+
+
+async def change_password(db: AsyncSession, user: User, current: str, new: str) -> None:
+    if user.password_hash is None or not await _verify(user.password_hash, current):
+        raise AuthError("Current password is incorrect")
+    await set_password(db, user, new)
     db.add(AuditLog(owner_user_id=user.id, actor="user", action="auth.password_changed"))
 
 
 async def has_password(db: AsyncSession, user_id) -> bool:  # type: ignore[no-untyped-def]
-    return await db.get(PasswordCredential, user_id) is not None
+    user = await db.get(User, user_id)
+    return bool(user and user.password_hash)
 
 
 async def verify_current(db: AsyncSession, user: User, password: str) -> bool:
-    cred = await db.get(PasswordCredential, user.id)
-    if cred is None:
+    if user.password_hash is None:
         await _verify(_DUMMY_HASH, password)
         return False
-    return await _verify(cred.password_hash, password)
+    return await _verify(user.password_hash, password)

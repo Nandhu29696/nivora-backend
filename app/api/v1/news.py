@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_current_user
 from app.core.database import get_db
-from app.models import JobRun, NewsStory
+from app.models import NewsStory
 from app.models.base import utcnow
 from app.news import service as news
 from app.news.feeds import TOPICS
@@ -127,9 +127,7 @@ async def digest(current: CurrentUser = Depends(get_current_user),
 @router.post("/refresh")
 async def refresh(current: CurrentUser = Depends(get_current_user),
                   db: AsyncSession = Depends(get_db)) -> dict[str, int]:
-    """Fetch feeds now (at most once every 2 minutes for everyone)."""
-    job = await db.get(JobRun, news.JOB)
+    """Fetch feeds now, bypassing the scheduled refresh interval."""
     now = utcnow()
-    recent = job and job.last_run_at and (now - job.last_run_at).total_seconds() < 120
-    updated = 0 if recent else await news.refresh(db, now, force=True)
+    updated = await news.refresh(db, now, force=True)
     return {"updated_stories": updated}

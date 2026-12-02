@@ -10,10 +10,12 @@ notification can be sent again.
 
 import asyncio
 import signal
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.brief import briefs_due
@@ -22,7 +24,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.logging import configure_logging, log
 from app.email_agent.service import sync_due
-from app.models import Notification, Reminder
+from app.models import JobExecution, JobRun, Notification, Reminder, WorkerHeartbeat
 from app.models.base import utcnow
 from app.news.service import digests_due, refresh_job
 from app.notifications.service import deliver, notify_for_reminder
@@ -30,6 +32,8 @@ from app.travel.service import check_trips
 from app.weather.service import check_due_places
 
 BATCH = 50
+JOB_HISTORY_LIMIT = 1_000
+WORKER_HISTORY_LIMIT = 50
 
 
 async def fire_due_reminders(db: AsyncSession, now: datetime) -> int:
@@ -64,12 +68,122 @@ async def deliver_due_notifications(db: AsyncSession, now: datetime) -> int:
 
 async def _job(name: str, fn: Callable[[AsyncSession, datetime], Awaitable[int]]) -> int:
     """Run one job in its own session; a failure is logged and doesn't stop the others."""
+    started_at = utcnow()
+    started_clock = time.monotonic()
+    try:
+        await _save_job_status(name, started_at, None, None, "running", None, None)
+    except Exception:  # noqa: BLE001
+        log.exception("worker_job_status_write_failed", job=name, phase="start")
+
     try:
         async with SessionLocal() as db:
-            return await fn(db, utcnow())
-    except Exception:  # noqa: BLE001
+            result_count = await fn(db, started_at)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        completed_at = utcnow()
+        duration_ms = int((time.monotonic() - started_clock) * 1000)
         log.exception("worker_job_failed", job=name)
+        try:
+            await _save_job_status(
+                name, started_at, completed_at, duration_ms, "failed", 0, type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            log.exception("worker_job_status_write_failed", job=name, phase="failure")
         return 0
+
+    completed_at = utcnow()
+    duration_ms = int((time.monotonic() - started_clock) * 1000)
+    try:
+        await _save_job_status(
+            name, started_at, completed_at, duration_ms, "succeeded", result_count, None)
+    except Exception:  # noqa: BLE001
+        log.exception("worker_job_status_write_failed", job=name, phase="completion")
+    return result_count
+
+
+async def _save_job_status(
+    name: str,
+    started_at: datetime,
+    completed_at: datetime | None,
+    duration_ms: int | None,
+    status: str,
+    result_count: int | None,
+    error_type: str | None,
+) -> None:
+    async with SessionLocal() as db:
+        run = await db.get(JobRun, name)
+        if run is None:
+            run = JobRun(name=name)
+            db.add(run)
+        run.last_started_at = started_at
+        run.last_status = status
+        run.last_error_type = error_type
+        if completed_at is not None:
+            run.last_completed_at = completed_at
+            run.last_duration_ms = duration_ms
+            run.last_result_count = result_count
+            if status == "failed" or (result_count or 0) > 0:
+                db.add(JobExecution(
+                    job_name=name,
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    duration_ms=duration_ms or 0,
+                    status=status,
+                    result_count=result_count or 0,
+                    error_type=error_type,
+                ))
+                await db.flush()
+                retained_ids = (
+                    select(JobExecution.id)
+                    .where(JobExecution.job_name == name)
+                    .order_by(JobExecution.started_at.desc())
+                    .limit(JOB_HISTORY_LIMIT)
+                )
+                await db.execute(
+                    delete(JobExecution).where(
+                        JobExecution.job_name == name,
+                        JobExecution.id.not_in(retained_ids),
+                    )
+                )
+        await db.commit()
+
+
+async def _save_worker_heartbeat(
+    worker_id: str, started_at: datetime, poll_seconds: int, status: str
+) -> None:
+    async with SessionLocal() as db:
+        heartbeat = await db.get(WorkerHeartbeat, worker_id)
+        if heartbeat is None:
+            heartbeat = WorkerHeartbeat(worker_id=worker_id, started_at=started_at)
+            db.add(heartbeat)
+        heartbeat.last_seen_at = utcnow()
+        heartbeat.poll_seconds = poll_seconds
+        heartbeat.status = status
+        if heartbeat in db.new:
+            await db.flush()
+            retained_ids = (
+                select(WorkerHeartbeat.worker_id)
+                .order_by(WorkerHeartbeat.last_seen_at.desc())
+                .limit(WORKER_HISTORY_LIMIT)
+            )
+            await db.execute(
+                delete(WorkerHeartbeat).where(
+                    WorkerHeartbeat.worker_id.not_in(retained_ids)))
+        await db.commit()
+
+
+async def _heartbeat_loop(
+    worker_id: str, started_at: datetime, poll_seconds: int, stop: asyncio.Event
+) -> None:
+    interval = max(5, min(poll_seconds, 30))
+    while not stop.is_set():
+        try:
+            await _save_worker_heartbeat(worker_id, started_at, poll_seconds, "running")
+        except Exception:  # noqa: BLE001
+            log.exception("worker_heartbeat_write_failed", worker_id=worker_id)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except TimeoutError:
+            pass
 
 
 async def tick() -> dict[str, int]:
@@ -98,15 +212,27 @@ async def main() -> None:
         except NotImplementedError:  # Windows: Ctrl+C raises KeyboardInterrupt instead
             pass
     poll = get_settings().worker_poll_seconds
-    log.info("worker_started", poll_seconds=poll)
-    while not stop.is_set():
-        counts = await tick()
-        if any(counts.values()):
-            log.info("worker_tick", **counts)
+    worker_id = f"worker-{uuid.uuid4().hex[:12]}"
+    worker_started_at = utcnow()
+    log.info("worker_started", worker_id=worker_id, poll_seconds=poll)
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_loop(worker_id, worker_started_at, poll, stop))
+    try:
+        while not stop.is_set():
+            counts = await tick()
+            if any(counts.values()):
+                log.info("worker_tick", worker_id=worker_id, **counts)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=poll)
+            except TimeoutError:
+                pass
+    finally:
+        stop.set()
+        await heartbeat_task
         try:
-            await asyncio.wait_for(stop.wait(), timeout=poll)
-        except TimeoutError:
-            pass
+            await _save_worker_heartbeat(worker_id, worker_started_at, poll, "stopped")
+        except Exception:  # noqa: BLE001
+            log.exception("worker_heartbeat_write_failed", worker_id=worker_id)
 
 
 if __name__ == "__main__":

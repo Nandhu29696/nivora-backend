@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.auth import google_oidc
 from app.auth.google_oidc import GoogleIdentity
 from app.auth.passwords import PasswordPolicyError, check_policy
-from app.models import PasswordCredential
+from app.models import User
 
 GOOD = "lisbon-trip-2026"
 
@@ -43,8 +43,9 @@ async def test_register_login_and_me(client: AsyncClient, db_session_factory) ->
     assert me.json()["display_name"] == "Priya"
 
     async with db_session_factory() as db:
-        cred = await db.scalar(select(PasswordCredential))
-        assert cred.password_hash.startswith("$argon2id$") and GOOD not in cred.password_hash
+        user = await db.scalar(select(User).where(User.password_hash.is_not(None)))
+        assert user.password_hash.startswith("$argon2id$") and GOOD not in user.password_hash
+        assert user.password_changed_at is not None
 
 
 async def test_wrong_password_and_unknown_email_look_the_same(client: AsyncClient) -> None:

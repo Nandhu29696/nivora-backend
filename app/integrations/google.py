@@ -17,14 +17,17 @@ from app.core.config import get_settings
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - an endpoint, not a secret
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 CALENDAR_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 
 SCOPES = {
     # Narrowest read-only scope: event details only, no calendar settings, no writes.
-    "calendar": ["https://www.googleapis.com/auth/calendar.events.readonly"],
+    "calendar": ["openid", "email", "https://www.googleapis.com/auth/calendar.events.readonly"],
     # Read mail + create drafts. gmail.compose technically allows sending; Personal AI Agent has no
     # send code path, and the policy engine blocks any send action.
     "gmail": [
+        "openid",
+        "email",
         "https://www.googleapis.com/auth/gmail.readonly",
         "https://www.googleapis.com/auth/gmail.compose",
     ],
@@ -44,6 +47,40 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=10, transport=transport)
 
 
+async def account_email(access_token: str) -> str:
+    async with _client() as client:
+        res = await client.get(USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
+    if res.status_code != 200:
+        raise GoogleError(f"Google account lookup failed ({res.status_code})")
+    try:
+        profile = res.json()
+    except ValueError as exc:
+        raise GoogleError("Google returned an invalid account profile") from exc
+    email = profile.get("email")
+    if not isinstance(email, str) or not profile.get("email_verified"):
+        raise GoogleError("Google did not provide a verified account email")
+    return email.strip().lower()
+
+
+def api_disabled(res: httpx.Response) -> bool:
+    try:
+        error = res.json().get("error", {})
+    except ValueError:
+        return False
+    if not isinstance(error, dict):
+        return False
+    for key in ("errors", "details"):
+        entries = error.get(key, [])
+        if isinstance(entries, list) and any(
+            isinstance(item, dict) and item.get("reason") in {
+                "accessNotConfigured", "SERVICE_DISABLED",
+            }
+            for item in entries
+        ):
+            return True
+    return False
+
+
 def new_pkce() -> tuple[str, str]:
     verifier = secrets.token_urlsafe(64)[:96]
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
@@ -59,7 +96,7 @@ def authorization_url(service: str, state: str, code_challenge: str) -> str:
         "scope": " ".join(SCOPES[service]),
         "access_type": "offline",  # we need a refresh token for background reads
         "include_granted_scopes": "true",
-        "prompt": "consent",
+        "prompt": "consent select_account",
         "state": state,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
@@ -153,6 +190,10 @@ async def list_events(
     if res.status_code == 401:
         raise GoogleError("Calendar access token rejected", stale_token=True)
     if res.status_code == 403:
+        if api_disabled(res):
+            raise GoogleError(
+                "Google Calendar API is disabled in Google Cloud. Enable the Google Calendar API."
+            )
         raise GoogleError("Calendar permission missing", reauth=True)
     if res.status_code != 200:
         raise GoogleError(f"Calendar request failed ({res.status_code})")

@@ -110,6 +110,19 @@ docs/         Privacy policy draft and launch checklist
 - Rules are typed in plain English. The model gateway turns the text into a draft when one is set up, with the text treated as untrusted; otherwise a built-in phrase parser does. The app shows what Personal AI Agent understood, and nothing is saved until you confirm. Up to 20 rules per account.
 - API: `/api/v1/assistant/brief`, `/brief/now`, `/brief/settings`, `/rules`, `/rules/parse`. Worker jobs `rules` and `brief`.
 
+**Users, roles and admin**
+
+- Passwords live on `users` (`password_hash`, Argon2id; empty for Google-only accounts), along with the failed-attempt count and lock. Migration `0009` moved them from the old `password_credentials` table without changing any password.
+- Roles: `roles` (`user`, `admin`) and `user_roles`. Every account gets `user`. `admin` comes from:
+  - the CLI: `uv run python -m app.admin create-admin <email>` (creates the account with a temporary password, shown once), `grant <email>`, `revoke <email>`, `list`;
+  - set/reset an existing account's password with `uv run python -m app.admin set-password <email>` (prompts without echoing the password, signs out active sessions);
+  - another admin, in the Admin area;
+  - `ADMIN_EMAILS` in `.env`, only for verified emails (Google sign-in).
+- The server enforces the admin role on every `/api/v1/admin/*` route. Nobody can remove their own admin role or the last admin.
+- Disabling an account signs it out everywhere and blocks sign-in and token refresh until it's enabled again. Role and account changes go to the audit log.
+- The Admin area's Operations tab shows worker heartbeats, job timing and meaningful run history, searchable audit events, and failed/slow request logs. Job history is capped at 1,000 records per job and worker history at 50 processes; request logs are retained for 30 days and exclude query strings and request bodies. Raw SQL and bind values are never stored.
+- The profile now has a phone number, and the user returned by sign-in and `/me` includes `roles`.
+
 ## Run it locally
 
 You need Docker Desktop and [uv](https://docs.astral.sh/uv/). All commands run from this folder.
@@ -165,7 +178,7 @@ Database tests use `TEST_DATABASE_URL` (the `personal_ai_agent_test` database) a
 1. In Google Cloud, create a project (for example `personal-ai-agent-dev`).
 2. Under **Google Auth Platform**, set the audience to External, keep it in Testing and add your Google account as a test user. Add the scopes `openid`, `email`, `profile`.
 3. Create OAuth clients:
-   - **Web application.** Put its client ID in `.env` as `GOOGLE_WEB_CLIENT_ID` and in the app's `.env` as `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`. The secret goes only in the backend `.env`.
+   - **Web application.** Put its client ID in `backend/.env` as `GOOGLE_WEB_CLIENT_ID` and in `mobile/.env` as `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`. The secret goes only in `backend/.env` as `GOOGLE_WEB_CLIENT_SECRET`.
    - **Android**, package `com.personalaiagent.app`, with the SHA-1 from the app's development build (see the personal-ai-agent-mobile README).
 4. Rebuild the development build and sign in.
 
@@ -175,7 +188,7 @@ Before an iOS build, add the iOS client and set `iosUrlScheme` on the `@react-na
 
 1. In the same Google Cloud project, open **APIs & Services → Library** and enable the **Google Calendar API**.
 2. Under **Google Auth Platform → Data access**, add the scope `https://www.googleapis.com/auth/calendar.events.readonly`.
-3. On the **Web application** client, add the authorised redirect URI `http://localhost:<port>/api/v1/integrations/google/callback`, using the port your API runs on. Set the same value as `GOOGLE_INTEGRATION_REDIRECT_URI` in `.env`.
+3. On the **Web application** client, add the authorised redirect URI `http://localhost:8010/api/v1/integrations/google/callback`. Set the same value as `GOOGLE_INTEGRATION_REDIRECT_URI` in `backend/.env` (change the port if your API uses another one).
 4. Make sure `.env` has `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_WEB_CLIENT_SECRET` and `TOKEN_ENCRYPTION_KEY`. Without them, Settings shows Google Calendar as unavailable.
 5. Google only accepts `localhost` (or HTTPS) as a redirect, so the phone's browser must reach your PC as `localhost`. On an emulator or USB phone, run `adb reverse tcp:<port> tcp:<port>`.
 6. In the app, open **Settings → Google Calendar → Connect**.

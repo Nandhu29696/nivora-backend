@@ -7,7 +7,15 @@ from app.models.phase2 import (
     SavedPlace,
     WeatherAlertLog,
 )
-from app.models.phase3 import JobRun, NewsDigest, NewsPreference, NewsStory
+from app.models.phase3 import (
+    JobExecution,
+    JobRun,
+    NewsDigest,
+    NewsPreference,
+    NewsStory,
+    RequestLog,
+    WorkerHeartbeat,
+)
 from app.models.phase4 import Trip
 from app.models.phase7 import AssistantSettings, DailyBrief, StandingRule
 from app.models.tasks import (
@@ -23,9 +31,10 @@ from app.models.user import (
     AuditLog,
     AuthSession,
     OAuthIdentity,
-    PasswordCredential,
     Profile,
+    Role,
     User,
+    UserRole,
 )
 
 __all__ = [
@@ -42,6 +51,7 @@ __all__ = [
     "EmailSyncState",
     "EmailThreadInsight",
     "JobRun",
+    "JobExecution",
     "NewsDigest",
     "NewsPreference",
     "NewsStory",
@@ -49,13 +59,16 @@ __all__ = [
     "Notification",
     "NotificationPreference",
     "OAuthIdentity",
-    "PasswordCredential",
     "Profile",
+    "RequestLog",
     "Reminder",
+    "Role",
     "SavedPlace",
     "StandingRule",
     "Task",
     "Trip",
     "User",
+    "UserRole",
     "WeatherAlertLog",
+    "WorkerHeartbeat",
 ]

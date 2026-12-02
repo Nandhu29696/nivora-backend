@@ -63,7 +63,8 @@ async def _call[T](db: AsyncSession, conn: Connection, fn: Callable[[str], Await
 
 async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
     """Fetch new message metadata. Full sync first time, then Gmail history. Returns new count."""
-    state = await db.get(EmailSyncState, conn.id)
+    connection_id = conn.id
+    state = await db.get(EmailSyncState, connection_id)
     if state is None:
         state = EmailSyncState(connection_id=conn.id)
         db.add(state)
@@ -82,8 +83,9 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
                 t, f"newer_than:{days}d -in:chats -in:drafts -in:sent", 200))
 
         known = set((await db.scalars(select(EmailMessage.gmail_id).where(
-            EmailMessage.connection_id == conn.id, EmailMessage.gmail_id.in_(ids)))).all())
+            EmailMessage.connection_id == connection_id, EmailMessage.gmail_id.in_(ids)))).all())
         new_needing_reply: list[EmailMessage] = []
+        inserted = 0
         for message_id in ids:
             if message_id in known:
                 continue
@@ -91,7 +93,7 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
             if {"DRAFT", "SENT"} & set(meta.label_ids):
                 continue
             row = EmailMessage(
-                owner_user_id=conn.owner_user_id, connection_id=conn.id,
+                owner_user_id=conn.owner_user_id, connection_id=connection_id,
                 gmail_id=meta.gmail_id, thread_id=meta.thread_id, from_name=meta.from_name,
                 from_addr=meta.from_addr, subject=meta.subject, snippet=meta.snippet,
                 received_at=meta.received_at, label_ids=meta.label_ids,
@@ -99,6 +101,7 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
                 is_unread="UNREAD" in meta.label_ids,
             )
             db.add(row)
+            inserted += 1
             if row.category == "needs_reply" and not full:
                 new_needing_reply.append(row)
 
@@ -108,7 +111,7 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
         if full:
             state.last_full_sync_at = now
         await db.execute(delete(EmailMessage).where(
-            EmailMessage.connection_id == conn.id,
+            EmailMessage.connection_id == connection_id,
             EmailMessage.received_at < now - timedelta(days=RETENTION_DAYS)))
         if new_needing_reply:
             first = new_needing_reply[0]
@@ -118,12 +121,12 @@ async def sync(db: AsyncSession, conn: Connection, now: datetime) -> int:
             await notify(db, conn.owner_user_id, "email", title[:300],
                          "Open Personal AI Agent to see a summary and draft a reply.", now)
         await db.commit()
-        return len(ids) - len(known)
+        return inserted
     except (google.GoogleError, httpx.HTTPError, EmailUnavailable) as exc:
         await db.rollback()
-        state = await db.get(EmailSyncState, conn.id)
+        state = await db.get(EmailSyncState, connection_id)
         if state is None:
-            state = EmailSyncState(connection_id=conn.id)
+            state = EmailSyncState(connection_id=connection_id)
             db.add(state)
         # Record the attempt so the worker waits a full interval before retrying.
         state.last_error = str(exc)[:300]

@@ -25,6 +25,7 @@ class Connection(Base):
     service: Mapped[str] = mapped_column(String(32))  # calendar (gmail in Phase 2)
     granted_scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     status: Mapped[str] = mapped_column(String(16), default="active")  # active | needs_reauth
+    connected_email: Mapped[str | None] = mapped_column(String(320))
     token_ciphertext: Mapped[str] = mapped_column(Text)
     token_key_version: Mapped[int] = mapped_column(default=1)
     connected_at: Mapped[datetime] = mapped_column(default=utcnow)

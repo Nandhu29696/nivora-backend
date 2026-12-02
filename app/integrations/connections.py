@@ -78,6 +78,9 @@ async def finish_connect(db: AsyncSession, state: str, code: str | None,
     await db.commit()
 
     back = pending.return_to
+    if error == "access_denied":
+        return _with_query(back, status="error", reason="access_denied",
+                           service=pending.service)
     if error or not code:
         return _with_query(back, status="cancelled", service=pending.service)
     try:
@@ -91,6 +94,11 @@ async def finish_connect(db: AsyncSession, state: str, code: str | None,
         return _with_query(back, status="error", reason="permission_not_granted")
     if not tokens.refresh_token:
         return _with_query(back, status="error", reason="no_refresh_token")
+    try:
+        connected_email = await google.account_email(tokens.access_token)
+    except (google.GoogleError, httpx.HTTPError):
+        await _safe_revoke(tokens.refresh_token or tokens.access_token)
+        return _with_query(back, status="error", reason="account_unavailable")
 
     blob = json.dumps({"access_token": tokens.access_token, "expires_at": tokens.expires_at,
                        "refresh_token": tokens.refresh_token})
@@ -102,6 +110,7 @@ async def finish_connect(db: AsyncSession, state: str, code: str | None,
     conn.token_ciphertext = crypto.encrypt(blob, _aad(pending.user_id, pending.service))
     conn.token_key_version = crypto.KEY_VERSION
     conn.granted_scopes = tokens.scopes
+    conn.connected_email = connected_email
     conn.status = "active"
     conn.last_error = None
     conn.connected_at = now
@@ -165,10 +174,13 @@ async def todays_events(db: AsyncSession, user_id: uuid.UUID, start: datetime,
             conn.last_error = str(exc)
             await db.commit()
             return "needs_reauth", []
+        conn.last_error = str(exc)
+        await db.commit()
         return "error", []
     except (httpx.HTTPError, crypto.CryptoError):
         return "error", []
     conn.last_used_at = utcnow()
+    conn.last_error = None
     await db.commit()
     return "connected", events
 

@@ -26,6 +26,10 @@ def _check(res: httpx.Response) -> dict:
     if res.status_code == 401:
         raise google.GoogleError("Gmail access token rejected", stale_token=True)
     if res.status_code == 403:
+        if google.api_disabled(res):
+            raise google.GoogleError(
+                "Gmail API is disabled in Google Cloud. Enable the Gmail API, then check again."
+            )
         raise google.GoogleError("Gmail permission missing", reauth=True)
     if res.status_code >= 400:
         raise google.GoogleError(f"Gmail request failed ({res.status_code})")

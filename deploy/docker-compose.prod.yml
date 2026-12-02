@@ -68,6 +68,7 @@ services:
       - "${HTTPS_PORT:-443}:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv/web:ro   # the website (mobile repo: scripts/build-web.sh -> dist/)
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

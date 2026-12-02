@@ -19,9 +19,11 @@ CAL_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly"
 
 class FakeGoogle:
     def __init__(self) -> None:
-        self.scope = f"openid {CAL_SCOPE}"
+        self.scope = f"openid email {CAL_SCOPE}"
         self.refresh_fails = False
         self.calendar_401_once = False
+        self.calendar_api_disabled = False
+        self.connected_email = "alex@example.com"
         self.revoked: list[str] = []
         self.refreshes = 0
         self.verifiers: list[str] = []
@@ -45,7 +47,13 @@ class FakeGoogle:
         if url.startswith(google.REVOKE_URL):
             self.revoked.append(parse_qs(request.content.decode())["token"][0])
             return httpx.Response(200)
+        if url.startswith(google.USERINFO_URL):
+            return httpx.Response(200, json={
+                "email": self.connected_email, "email_verified": True})
         if url.startswith(google.CALENDAR_EVENTS_URL):
+            if self.calendar_api_disabled:
+                return httpx.Response(403, json={"error": {
+                    "errors": [{"reason": "accessNotConfigured"}]}})
             if self.calendar_401_once:
                 self.calendar_401_once = False
                 return httpx.Response(401)
@@ -93,7 +101,7 @@ async def _connect(client: AsyncClient, h: dict) -> str:
 async def test_authorization_url_asks_for_least_privilege(client: AsyncClient) -> None:
     h = await _login(client)
     q = await _start(client, h)
-    assert q["scope"] == CAL_SCOPE
+    assert q["scope"] == f"openid email {CAL_SCOPE}"
     assert q["access_type"] == "offline" and q["code_challenge_method"] == "S256"
     assert q["client_id"] == "test-client.apps.googleusercontent.com"
     assert len(q["state"]) >= 40
@@ -120,11 +128,26 @@ async def test_connect_stores_tokens_encrypted(
     assert challenge.decode().rstrip("=") == params["code_challenge"]
 
     listing = (await client.get("/api/v1/integrations", headers=h)).json()
-    assert listing[0]["status"] == "active" and CAL_SCOPE in listing[0]["granted_scopes"]
+    assert listing[0]["status"] == "active"
+    assert listing[0]["connected_email"] == "alex@example.com"
+    assert "https://www.googleapis.com/auth/calendar.events.readonly" in \
+        listing[0]["granted_scopes"]
     async with db_session_factory() as db:
         conn = await db.scalar(select(Connection))
         assert "rt-secret-value" not in conn.token_ciphertext
         assert conn.token_ciphertext.startswith("v1:")
+
+
+async def test_connected_calendar_email_can_differ_from_owner_email(
+    client: AsyncClient, fake_google: FakeGoogle
+) -> None:
+    h = await _login(client, "owner@example.com")
+    fake_google.connected_email = "shared-calendar@example.com"
+    await _connect(client, h)
+
+    integrations = (await client.get("/api/v1/integrations", headers=h)).json()
+    calendar = next(item for item in integrations if item["service"] == "calendar")
+    assert calendar["connected_email"] == "shared-calendar@example.com"
 
 
 async def _connect_with(client: AsyncClient, params: dict[str, str]) -> str:
@@ -146,12 +169,26 @@ async def test_state_is_single_use(client: AsyncClient, fake_google: FakeGoogle)
     assert unknown.status_code == 400
 
 
-async def test_user_cancels_on_google(client: AsyncClient, fake_google: FakeGoogle) -> None:
+async def test_google_access_denied_is_not_reported_as_user_cancellation(
+    client: AsyncClient, fake_google: FakeGoogle
+) -> None:
     h = await _login(client)
     params = await _start(client, h)
     res = await client.get("/api/v1/integrations/google/callback",
                            params={"state": params["state"], "error": "access_denied"})
-    assert res.headers["location"] == "personalaiagent://integrations?status=cancelled&service=calendar"
+    assert res.headers["location"] == (
+        "personalaiagent://integrations?status=error&reason=access_denied&service=calendar")
+
+
+async def test_missing_google_code_without_error_is_cancellation(
+    client: AsyncClient, fake_google: FakeGoogle
+) -> None:
+    h = await _login(client)
+    params = await _start(client, h)
+    res = await client.get("/api/v1/integrations/google/callback",
+                           params={"state": params["state"]})
+    assert res.headers["location"] == (
+        "personalaiagent://integrations?status=cancelled&service=calendar")
 
 
 async def test_missing_permission_is_refused_and_revoked(
@@ -180,6 +217,28 @@ async def test_agenda_includes_todays_events(client: AsyncClient, fake_google: F
     ask = (await client.post("/api/v1/agents/ask", headers=h,
                              json={"text": "what's on my schedule today?"})).json()
     assert "2 calendar events" in ask["results"][0]["summary"]
+
+
+async def test_disabled_calendar_api_does_not_disconnect_account(
+    client: AsyncClient, fake_google: FakeGoogle
+) -> None:
+    h = await _login(client)
+    await _connect(client, h)
+    fake_google.calendar_api_disabled = True
+
+    agenda = (await client.get("/api/v1/agenda", headers=h)).json()
+    assert agenda["calendar_status"] == "error"
+    listing = (await client.get("/api/v1/integrations", headers=h)).json()
+    calendar = next(item for item in listing if item["service"] == "calendar")
+    assert calendar["status"] == "active"
+    assert "Enable the Google Calendar API" in calendar["last_error"]
+
+    fake_google.calendar_api_disabled = False
+    recovered = (await client.get("/api/v1/agenda", headers=h)).json()
+    assert recovered["calendar_status"] == "connected"
+    listing = (await client.get("/api/v1/integrations", headers=h)).json()
+    calendar = next(item for item in listing if item["service"] == "calendar")
+    assert calendar["last_error"] is None
 
 
 async def test_rejected_access_token_is_refreshed_once(

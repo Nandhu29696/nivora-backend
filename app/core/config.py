@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
+    # Web app: refresh token in an httpOnly cookie (app/auth/web_cookie.py).
+    refresh_cookie_name: str = "paa_refresh"
+    # Leave empty for a host-only cookie. Set e.g. ".example.com" only if the API and the
+    # website are on different subdomains AND the cookie must be shared between them.
+    refresh_cookie_domain: str = ""
+    # None: Secure in staging/production, plain on a local http:// machine.
+    refresh_cookie_secure: bool | None = None
 
     cors_allowed_origins: Annotated[list[str], NoDecode] = []
     auth_dev_login_enabled: bool = False
@@ -94,6 +101,16 @@ class Settings(BaseSettings):
     token_encryption_key: str = ""
     # Where the OAuth callback may send the browser back to (the app's deep links).
     integration_return_prefixes: Annotated[list[str], NoDecode] = ["personalaiagent://"]
+
+    # Verified emails (Google sign-in) that get the admin role automatically. Comma separated.
+    admin_emails: Annotated[list[str], NoDecode] = []
+
+    @field_validator("admin_emails", mode="before")
+    @classmethod
+    def _split_admins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [e.strip().lower() for e in value.split(",") if e.strip()]
+        return [str(e).lower() for e in value] if isinstance(value, list) else value
 
     @field_validator("integration_return_prefixes", mode="before")
     @classmethod

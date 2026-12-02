@@ -140,7 +140,8 @@ async def test_export_has_my_data_and_no_secrets(client: AsyncClient) -> None:
     assert data["account"]["email"] == "sam@example.com"
     assert [x["title"] for x in data["tasks"]] == ["Renew passport"]
     assert "Other person" not in text
-    assert data["auth_sessions"] and data["password_credentials"]
+    assert data["auth_sessions"] and len(data["user_roles"]) == 1
+    assert "password_hash" not in data["account"]
     assert "ExponentPushToken" not in text and "argon2" not in text
     keys = {k for rows in data.values() if isinstance(rows, list) for row in rows for k in row}
     assert not any(m in k for k in keys for m in ("hash", "token", "secret", "cipher"))

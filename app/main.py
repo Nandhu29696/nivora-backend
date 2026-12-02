@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import router as v1_router
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 
@@ -19,6 +19,7 @@ app = FastAPI(
     docs_url="/docs" if settings.app_env in {"local", "test"} else None,
     redoc_url=None,
 )
+app.state.telemetry_session_factory = SessionLocal
 
 if settings.cors_allowed_origins:
     app.add_middleware(
@@ -26,7 +27,7 @@ if settings.cors_allowed_origins:
         allow_origins=settings.cors_allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Client", "X-Request-ID"],
     )
 
 app.add_middleware(RequestContextMiddleware)  # outermost: wraps CORS and errors
