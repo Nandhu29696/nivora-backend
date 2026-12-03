@@ -30,6 +30,7 @@ class StoryOut(BaseModel):
     published_at: datetime
     sources: list[Source]
     reason: str | None = None
+    image_url: str | None = None
 
 
 class PrefsIn(BaseModel):
@@ -74,6 +75,7 @@ def _story(story: NewsStory, ranked: Ranked | None = None) -> StoryOut:
         published_at=story.published_at,
         sources=[Source(name=s["name"], url=s["url"]) for s in story.sources],
         reason=ranked.reason if ranked else None,
+        image_url=next((s["image"] for s in story.sources if s.get("image")), None),
     )
 
 
@@ -111,7 +113,9 @@ async def feed(topic: str | None = Query(None), current: CurrentUser = Depends(g
                db: AsyncSession = Depends(get_db)) -> list[StoryOut]:
     if topic is not None and topic not in TOPICS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown topic")
-    rows = await news.ranked(db, current.user.id, utcnow(), topic=topic)
+    now = utcnow()
+    await news.refresh_if_stale(db, now)
+    rows = await news.ranked(db, current.user.id, now, topic=topic, limit=60, latest=True)
     await db.commit()
     return [_story(s, r) for s, r in rows]
 

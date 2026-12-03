@@ -39,6 +39,19 @@ class Item:
     url: str
     snippet: str
     published_at: datetime
+    image: str | None = None
+
+
+def _image(entry: dict) -> str | None:
+    """The feed's own thumbnail for an entry (https only), if it has one."""
+    candidates = [m.get("url") for m in entry.get("media_thumbnail") or []]
+    candidates += [m.get("url") for m in entry.get("media_content") or []
+                   if str(m.get("medium", "image")) == "image"
+                   or str(m.get("type", "")).startswith("image/")]
+    candidates += [e.get("href") for e in entry.get("enclosures") or []
+                   if str(e.get("type", "")).startswith("image/")]
+    return next((u for u in candidates if isinstance(u, str) and u.startswith("https://")
+                 and len(u) <= 600), None)
 
 
 async def _fetch(client: httpx.AsyncClient, feed: Feed, now: datetime) -> list[Item]:
@@ -57,7 +70,7 @@ async def _fetch(client: httpx.AsyncClient, feed: Feed, now: datetime) -> list[I
         stamp = entry.get("published_parsed") or entry.get("updated_parsed")
         published = datetime(*stamp[:6], tzinfo=UTC) if stamp else now
         items.append(Item(feed.source, title, url, clean(entry.get("summary", "")),
-                          min(published, now)))
+                          min(published, now), _image(entry)))
     return items
 
 
@@ -127,6 +140,8 @@ async def refresh(db: AsyncSession, now: datetime, force: bool = False) -> int:
             known_urls.add(item.url)
             source = {"name": item.source, "url": item.url, "snippet": item.snippet,
                       "published_at": item.published_at.isoformat()}
+            if item.image:
+                source["image"] = item.image
             item_tokens = tokens(item.title)
             best, best_score = None, 0.0
             for story, story_tokens in index:
@@ -162,6 +177,20 @@ async def refresh_job(db: AsyncSession, now: datetime) -> int:
     return await refresh(db, now)
 
 
+async def refresh_if_stale(db: AsyncSession, now: datetime) -> None:
+    """Fetch now if the worker hasn't for a while (e.g. it isn't running), so the feed
+    is never days old. Never raises: a stale feed is better than an error."""
+    job = await db.get(JobRun, JOB)
+    if job and job.last_run_at and job.last_run_at > now - timedelta(
+            minutes=get_settings().news_refresh_minutes):
+        return
+    try:
+        await refresh(db, now)
+    except Exception:  # noqa: BLE001
+        await db.rollback()
+        log.exception("news_refresh_on_read_failed")
+
+
 # ---------- per user ----------
 
 async def get_preferences(db: AsyncSession, user_id: uuid.UUID) -> NewsPreference:
@@ -174,8 +203,10 @@ async def get_preferences(db: AsyncSession, user_id: uuid.UUID) -> NewsPreferenc
 
 
 async def ranked(db: AsyncSession, user_id: uuid.UUID, now: datetime, topic: str | None = None,
-                 limit: int = 30, max_age: timedelta | None = None
+                 limit: int = 30, max_age: timedelta | None = None, latest: bool = False
                  ) -> list[tuple[NewsStory, Ranked]]:
+    """Stories for one user. By default the best first (digest, brief); with `latest`, the
+    newest first, and "For you" keeps only the user's topics or keyword and place matches."""
     prefs = await get_preferences(db, user_id)
     places = [(p.label, p.name.split(",")[0].strip()) for p in (await db.scalars(
         select(SavedPlace).where(SavedPlace.owner_user_id == user_id))).all()]
@@ -189,9 +220,16 @@ async def ranked(db: AsyncSession, user_id: uuid.UUID, now: datetime, topic: str
                  source_count=len(story.sources), published_at=story.published_at, now=now,
                  topics=prefs.topics or DEFAULT_TOPICS, keywords=prefs.keywords or [],
                  muted=prefs.muted or [], places=places)
-        if r is not None:
-            out.append((story, r))
-    out.sort(key=lambda sr: (sr[1].score, sr[0].published_at), reverse=True)
+        if r is None:
+            continue
+        mine = story.topic in (prefs.topics or DEFAULT_TOPICS) or r.reason
+        if latest and not topic and not mine:
+            continue
+        out.append((story, r))
+    if latest:
+        out.sort(key=lambda sr: sr[0].published_at, reverse=True)
+    else:
+        out.sort(key=lambda sr: (sr[1].score, sr[0].published_at), reverse=True)
     return out[:limit]
 
 

@@ -204,3 +204,35 @@ async def test_news_agent_and_refresh_endpoint(
     async with db_session_factory() as db:
         assert await db.scalar(select(func.count()).select_from(NewsDigest)) == 0
         assert await db.scalar(select(User))
+
+
+async def test_feed_is_newest_first_with_images_and_refreshes_when_stale(
+    client: AsyncClient, feeds: FakeFeeds, monkeypatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "bbci" in url and "/technology/" in url:
+            when = lambda h: format_datetime(datetime.now(UTC) - timedelta(hours=h))  # noqa: E731
+            body = (
+                '<?xml version="1.0"?><rss version="2.0" '
+                'xmlns:media="http://search.yahoo.com/mrss/"><channel><title>x</title>'
+                f"<item><title>Older chip news</title><link>https://bbc.example/a</link>"
+                f"<pubDate>{when(5)}</pubDate></item>"
+                f"<item><title>Newest robot story</title><link>https://bbc.example/b</link>"
+                f'<media:thumbnail url="https://img.example/b.jpg" width="240"/>'
+                f"<pubDate>{when(1)}</pubDate></item>"
+                f"<item><title>Middle battery report</title><link>https://bbc.example/c</link>"
+                f"<pubDate>{when(3)}</pubDate></item>"
+                "</channel></rss>")
+            return httpx.Response(200, content=body.encode())
+        return httpx.Response(200, content=_rss([]))
+
+    monkeypatch.setattr(news, "transport", httpx.MockTransport(handler))
+    h = await _login(client)
+    await client.put("/api/v1/news/preferences", headers=h, json={"topics": ["technology"]})
+    # No refresh has run yet: reading the feed fetches it.
+    feed = (await client.get("/api/v1/news/feed", headers=h)).json()
+    assert [s["title"] for s in feed] == ["Newest robot story", "Middle battery report",
+                                          "Older chip news"]
+    assert feed[0]["image_url"] == "https://img.example/b.jpg"
+    assert feed[1]["image_url"] is None
