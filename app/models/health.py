@@ -27,7 +27,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
 
-LOG_KINDS = ("water", "meal", "sleep", "exercise", "weight", "mood")
+LOG_KINDS = ("water", "meal", "sleep", "exercise", "weight", "mood", "steps")
+SYNC_SOURCES = ("health_connect", "healthkit")
 MEAL_SLOTS = ("breakfast", "lunch", "dinner", "snack")
 DOSE_STATUSES = ("pending", "taken", "skipped", "missed")
 
@@ -56,6 +57,12 @@ class HealthProfile(Base):
     include_in_brief: Mapped[bool] = mapped_column(Boolean, default=True)
     # Off: tips come from fixed rules and no health data is ever sent to a model.
     ai_tips: Mapped[bool] = mapped_column(Boolean, default=False)
+    # {"date": "YYYY-MM-DD", "at": iso, "tips": [...]}: model tips, refreshed a few times a day.
+    ai_tips_cache: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    steps_goal: Mapped[int] = mapped_column(Integer, default=8000)
+    last_report_week: Mapped[str | None] = mapped_column(String(10))  # "2026-W14"
+    sync_source: Mapped[str | None] = mapped_column(String(24))  # health_connect | healthkit
+    last_synced_at: Mapped[datetime | None]
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 
@@ -63,12 +70,17 @@ class HealthLog(Base):
     """One thing the user logged: water, a meal, a night's sleep, exercise, weight or mood.
 
     `amount` is ml for water, minutes for sleep and exercise, kcal for meals (optional),
-    kg for weight and 1-5 for mood. For sleep, `logged_at` is the wake-up time and `data`
-    holds `{"start": iso, "quality": 1-4}`.
+    kg for weight, 1-5 for mood and a day's count for steps. For sleep, `logged_at` is the
+    wake-up time and `data` holds `{"start": iso, "quality": 1-4}`. Records synced from the
+    phone carry `source` (health_connect | healthkit) and the phone's `external_id`.
     """
 
     __tablename__ = "health_logs"
-    __table_args__ = (Index("ix_health_logs_owner_logged_at", "owner_user_id", "logged_at"),)
+    __table_args__ = (
+        Index("ix_health_logs_owner_logged_at", "owner_user_id", "logged_at"),
+        # Phone sync sends the same record again and again; this keeps one copy.
+        UniqueConstraint("owner_user_id", "source", "external_id", name="uq_health_logs_external"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_user_id: Mapped[uuid.UUID] = mapped_column(
@@ -80,6 +92,7 @@ class HealthLog(Base):
     note_enc: Mapped[str | None] = mapped_column(Text)
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     source: Mapped[str] = mapped_column(String(24), default="manual")
+    external_id: Mapped[str | None] = mapped_column(String(160))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 

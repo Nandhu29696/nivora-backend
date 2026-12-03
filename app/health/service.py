@@ -1,8 +1,8 @@
 """Health & Wellness Agent logic: summaries, tips, dose schedules and reminders.
 
-Tips come from fixed rules over the user's own numbers. Nothing here calls a model; the
-`ai_tips` choice is kept for later and is off by default. Every tip is general wellness
-advice, never a diagnosis or a dose.
+Tips here come from fixed rules over the user's own numbers. Model tips, plain-words
+logging, workout plans and the weekly report live in app.health.smart. Every tip is general
+wellness advice, never a diagnosis or a dose.
 """
 
 import uuid
@@ -43,8 +43,8 @@ async def get_profile(db: AsyncSession, user_id: uuid.UUID) -> HealthProfile:
     row = await db.get(HealthProfile, user_id)
     if row is None:
         row = HealthProfile(user_id=user_id, enabled=False, water_goal_ml=2000,
-                            sleep_goal_min=480, exercise_goal_min=30, include_in_brief=True,
-                            ai_tips=False)
+                            sleep_goal_min=480, exercise_goal_min=30, steps_goal=8000,
+                            include_in_brief=True, ai_tips=False)
         db.add(row)
         await db.flush()
     return row
@@ -230,6 +230,7 @@ class DayTotals:
     water_ml: float
     exercise_min: float
     sleep_min: float | None
+    steps: float = 0.0
 
 
 async def totals(db: AsyncSession, user_id: uuid.UUID, start: datetime,
@@ -237,7 +238,7 @@ async def totals(db: AsyncSession, user_id: uuid.UUID, start: datetime,
     rows = (await db.execute(
         select(HealthLog.kind, func.sum(HealthLog.amount))
         .where(HealthLog.owner_user_id == user_id, HealthLog.logged_at >= start,
-               HealthLog.logged_at < end, HealthLog.kind.in_(("water", "exercise")))
+               HealthLog.logged_at < end, HealthLog.kind.in_(("water", "exercise", "steps")))
         .group_by(HealthLog.kind))).all()
     sums = {k: float(v or 0) for k, v in rows}
     # Sleep counts for the day you woke up; with two entries (a nap), the longest one.
@@ -246,7 +247,7 @@ async def totals(db: AsyncSession, user_id: uuid.UUID, start: datetime,
         .where(HealthLog.owner_user_id == user_id, HealthLog.kind == "sleep",
                HealthLog.logged_at >= start, HealthLog.logged_at < end))
     return DayTotals(sums.get("water", 0.0), sums.get("exercise", 0.0),
-                     float(sleep) if sleep is not None else None)
+                     float(sleep) if sleep is not None else None, sums.get("steps", 0.0))
 
 
 async def week(db: AsyncSession, user_id: uuid.UUID, now: datetime) -> list[dict[str, Any]]:
@@ -257,7 +258,7 @@ async def week(db: AsyncSession, user_id: uuid.UUID, now: datetime) -> list[dict
         t = await totals(db, user_id, start, end)
         out.append({"date": (now - timedelta(days=back)).astimezone(tz).date().isoformat(),
                     "water_ml": t.water_ml, "exercise_min": t.exercise_min,
-                    "sleep_min": t.sleep_min})
+                    "sleep_min": t.sleep_min, "steps": t.steps})
     return out
 
 

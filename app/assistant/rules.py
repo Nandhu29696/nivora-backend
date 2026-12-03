@@ -3,12 +3,14 @@
 - reminder: "every Fri at 17:00 remind me to plan the weekend"
 - weather:  "tell me the evening before if rain is forecast on gym days (Mon, Wed)"
 - email:    "tell me when email from my landlord arrives"
+- health:   "at 20:00 tell me if my water is under 1500 ml" (needs the Health agent on)
 
 Rules only ever notify the user. They never create, change or send anything, so they need
 no approval. Plain-English input is turned into a draft for the user to confirm; nothing
 is saved until they do.
 """
 
+import datetime as dt
 import re
 import uuid
 from datetime import date, datetime, time, timedelta
@@ -19,15 +21,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import log
+from app.health import service as health_service
 from app.integrations import open_meteo
-from app.models import EmailMessage, Profile, StandingRule
+from app.models import EmailMessage, HealthProfile, Profile, StandingRule
 from app.notifications.service import notify
 from app.services import llm
-from app.services.timeutil import zone
+from app.services.timeutil import day_bounds, zone
 from app.weather import service as weather_service
 from app.weather.rules import describe
 
-Kind = Literal["reminder", "weather", "email"]
+Kind = Literal["reminder", "weather", "email", "health"]
+Metric = Literal["water", "exercise", "steps", "sleep"]
 Condition = Literal["rain", "snow", "frost", "heat", "storm"]
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 LATE_LIMIT = timedelta(hours=3)  # after downtime, skip rather than fire hours late
@@ -67,9 +71,35 @@ class EmailParams(BaseModel):
     subject_contains: str | None = Field(default=None, max_length=100)
 
 
+class HealthParams(BaseModel):
+    """Tell me at `time` if today's total is under `below` (ml, minutes or steps).
+    For sleep, today's value is last night's sleep."""
+    metric: Metric
+    below: float = Field(gt=0, le=100_000)
+    time: dt.time = dt.time(20, 0)
+    days: list[int] = Field(default_factory=lambda: list(range(7)), min_length=1,
+                            max_length=7)
+    @field_validator("days")
+    @classmethod
+    def _valid_days(cls, value: list[int]) -> list[int]:
+        return _days(value)
+
+
 PARAMS: dict[str, type[BaseModel]] = {
     "reminder": ReminderParams, "weather": WeatherParams, "email": EmailParams,
+    "health": HealthParams,
 }
+_METRIC_NAMES = {"water": "water is", "exercise": "exercise is", "steps": "steps are",
+                 "sleep": "last night's sleep is"}
+
+
+def metric_amount(metric: str, value: float) -> str:
+    if metric == "water":
+        return f"{value:,.0f} ml"
+    if metric == "steps":
+        return f"{value:,.0f} steps"
+    h, m = divmod(round(value), 60)
+    return f"{h} h {m} m" if h and m else f"{h} h" if h else f"{m} min"
 
 
 class RuleError(ValueError):
@@ -102,6 +132,11 @@ def summary(kind: str, params: dict[str, Any]) -> str:
         days = day_list(params["days"])
         return (f"{days[0].upper() + days[1:]} at {params['time'][:5]}: "
                 f"remind me “{params['message']}”")
+    if kind == "health":
+        days = day_list(params["days"])
+        return (f"{days[0].upper() + days[1:]} at {params['time'][:5]}: tell me if "
+                f"{_METRIC_NAMES[params['metric']]} under "
+                f"{metric_amount(params['metric'], params['below'])}")
     if kind == "weather":
         return (f"Tell me at {params['notify_time'][:5]} the evening before if "
                 f"{params['condition']} is forecast on {day_list(params['days'])}")
@@ -163,6 +198,22 @@ def parse_simple(text: str) -> tuple[str, dict[str, Any]] | None:
     if m and re.search(r"\b(tell|let|notify|alert|ping|warn)\b", low):
         sender = t[m.start(1):m.end(1)].strip(" \"'“”")
         return "email", {"from_contains": sender}
+    m = re.search(r"\b(water|steps|exercise|workout|sleep|slept)\b.*?\b(?:under|below|less "
+                  r"than|fewer than|lower than)\s+(\d[\d,]*(?:\.\d+)?)\s*(ml|l|lit(?:re|er)s?|"
+                  r"steps|min(?:ute)?s?|h|hours?|hrs?)?\b", low)
+    if m and re.search(r"\b(tell|let|warn|alert|notify|remind|ping)\b", low):
+        metric = {"workout": "exercise", "slept": "sleep"}.get(m.group(1), m.group(1))
+        value, unit = float(m.group(2).replace(",", "")), m.group(3) or ""
+        if unit in ("l", "litre", "litres", "liter", "liters"):
+            value *= 1000
+        elif unit.startswith("h") or (metric == "sleep" and not unit and value <= 24):
+            value *= 60
+        rest = low[:m.start(2)] + low[m.end():]
+        params = {"metric": metric, "below": value, "days": parse_days(rest) or list(range(7))}
+        at = parse_time(rest)
+        if at:
+            params["time"] = at.isoformat()
+        return "health", params
     cond = next((c for w, c in _CONDITIONS.items() if re.search(rf"\b{w}\b", low)), None)
     if cond and re.search(r"\b(tell|let|warn|alert|notify)\b", low):
         days = parse_days(low)
@@ -197,6 +248,8 @@ class _ModelDraft(BaseModel):
     notify_time: str | None = None
     from_contains: str | None = None
     subject_contains: str | None = None
+    metric: Metric | None = None
+    below: float | None = None
 
 
 async def parse(text: str) -> tuple[str, dict[str, Any]]:
@@ -210,7 +263,10 @@ async def parse(text: str) -> tuple[str, dict[str, Any]]:
                 "'weather' (warn the evening before if a condition is forecast on given "
                 "days: days, condition rain|snow|frost|heat|storm, optional notify_time "
                 "HH:MM), 'email' (tell me when email arrives: from_contains, optional "
-                "subject_contains). Days are numbers, 0 = Monday ... 6 = Sunday. If the "
+                "subject_contains), 'health' (at a time, tell me if today's total is under a "
+                "number: metric water|exercise|steps|sleep, below in ml for water, minutes for "
+                "exercise and sleep, a count for steps, time HH:MM, days). Days are numbers, "
+                "0 = Monday ... 6 = Sunday. If the "
                 "request is anything else, use kind 'unsupported'. Rules can only notify; "
                 "they never send, buy, delete or change anything.",
                 llm.untrusted("request", text[:300]),
@@ -225,7 +281,8 @@ async def parse(text: str) -> tuple[str, dict[str, Any]]:
     if found is None:
         raise RuleError("I couldn't turn that into a rule. Try e.g. “every Friday at 17:00 "
                         "remind me to plan the weekend”, “tell me if rain is forecast on "
-                        "Mondays and Wednesdays” or “tell me when email from Sam arrives”.")
+                        "Mondays and Wednesdays”, “tell me when email from Sam arrives” or "
+                        "“at 20:00 tell me if water is under 1500 ml”.")
     return found[0], validate(*found)
 
 
@@ -311,6 +368,32 @@ async def _run_email(db: AsyncSession, rule: StandingRule, now: datetime) -> int
     return 1
 
 
+async def _run_health(db: AsyncSession, rule: StandingRule, local: datetime,
+                      now: datetime) -> bool:
+    p = HealthParams.model_validate(rule.params)
+    key = local.date().isoformat()
+    if local.weekday() not in p.days or not _due(local, p.time) or rule.last_fired_key == key:
+        return False
+    rule.last_fired_key = key
+    profile = await db.get(HealthProfile, rule.owner_user_id)
+    if profile is None or not profile.enabled:
+        return False
+    start, end = day_bounds(now, local.tzinfo)
+    t = await health_service.totals(db, rule.owner_user_id, start, end)
+    value = {"water": t.water_ml, "exercise": t.exercise_min, "steps": t.steps,
+             "sleep": t.sleep_min}[p.metric]
+    if value is None or value >= p.below:
+        return False
+    title = {"water": f"Water so far today: {metric_amount('water', value)}",
+             "exercise": f"Exercise so far today: {metric_amount('exercise', value)}",
+             "steps": f"Steps so far today: {metric_amount('steps', value)}",
+             "sleep": f"Last night's sleep: {metric_amount('sleep', value)}"}[p.metric]
+    await notify(db, rule.owner_user_id, "health", title,
+                 f"Under the {metric_amount(p.metric, p.below)} you asked to hear about "
+                 f"({day_list(p.days)} at {p.time:%H:%M}).", now)
+    return True
+
+
 async def rules_due(db: AsyncSession, now: datetime) -> int:
     """Worker job: run every enabled rule that's due."""
     rows = (await db.execute(
@@ -328,6 +411,8 @@ async def rules_due(db: AsyncSession, now: datetime) -> int:
                 fired += await _run_weather(db, rule, local, now)
             elif rule.kind == "email":
                 fired += await _run_email(db, rule, now)
+            elif rule.kind == "health":
+                fired += await _run_health(db, rule, local, now)
         except (open_meteo.WeatherError, ValidationError):
             log.warning("rule_failed", rule_id=str(rule.id), kind=rule.kind)
     await db.commit()

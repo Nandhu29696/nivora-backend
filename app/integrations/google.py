@@ -117,8 +117,26 @@ def _token_set(data: dict, now: float, refresh_token: str | None = None) -> Toke
         access_token=data["access_token"],
         expires_at=now + int(data.get("expires_in", 3600)) - 60,  # refresh a minute early
         refresh_token=data.get("refresh_token") or refresh_token,
-        scopes=data.get("scope", "").split(),
+        scopes=normalize_scopes(data.get("scope", "").split()),
     )
+
+
+# Google may report the short OpenID scopes by their long names, and vice versa.
+_SCOPE_ALIASES = {
+    "https://www.googleapis.com/auth/userinfo.email": "email",
+    "https://www.googleapis.com/auth/userinfo.profile": "profile",
+}
+
+
+def normalize_scopes(scopes: list[str]) -> list[str]:
+    """Granted scopes with both spellings of email/profile, so either one counts."""
+    out = list(scopes)
+    for long, short in _SCOPE_ALIASES.items():
+        if long in out and short not in out:
+            out.append(short)
+        if short in out and long not in out:
+            out.append(long)
+    return out
 
 
 async def exchange_code(code: str, code_verifier: str, now: float) -> TokenSet:
@@ -133,7 +151,11 @@ async def exchange_code(code: str, code_verifier: str, now: float) -> TokenSet:
             "code_verifier": code_verifier,
         })
     if res.status_code != 200:
-        raise GoogleError(f"Google refused the sign-in code ({res.status_code})")
+        try:
+            reason = res.json().get("error", "")
+        except ValueError:
+            reason = ""
+        raise GoogleError(f"Google refused the sign-in code ({res.status_code} {reason})".strip())
     return _token_set(res.json(), now)
 
 

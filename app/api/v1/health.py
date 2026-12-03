@@ -11,12 +11,14 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_current_user
 from app.core.database import get_db
 from app.health import service as health
+from app.health import smart
 from app.health.secure import seal, unseal
 from app.models import Appointment, HealthLog, HealthProfile, Medication, MedicationDose
 from app.models.base import utcnow
@@ -51,6 +53,9 @@ class ProfileOut(BaseModel):
     exercise_goal_min: int
     include_in_brief: bool
     ai_tips: bool
+    steps_goal: int
+    sync_source: str | None
+    last_synced_at: datetime | None
 
 
 class ProfileUpdate(BaseModel):
@@ -58,11 +63,12 @@ class ProfileUpdate(BaseModel):
     water_goal_ml: int | None = Field(default=None, ge=250, le=8000)
     sleep_goal_min: int | None = Field(default=None, ge=180, le=840)
     exercise_goal_min: int | None = Field(default=None, ge=0, le=600)
+    steps_goal: int | None = Field(default=None, ge=500, le=50_000)
     include_in_brief: bool | None = None
     ai_tips: bool | None = None
 
 
-LogKind = Literal["water", "meal", "sleep", "exercise", "weight", "mood"]
+LogKind = Literal["water", "meal", "sleep", "exercise", "weight", "mood", "steps"]
 
 
 class LogIn(BaseModel):
@@ -80,6 +86,8 @@ class LogIn(BaseModel):
             raise ValueError("Water needs an amount in ml")
         if self.kind == "exercise" and not self.amount:
             raise ValueError("Exercise needs minutes")
+        if self.kind == "steps" and not (self.amount and self.amount <= 100_000):
+            raise ValueError("Steps need a count")
         if self.kind == "mood" and not (self.amount and 1 <= self.amount <= 5):
             raise ValueError("Mood is 1 to 5")
         if self.kind == "weight" and not (self.amount and 20 <= self.amount <= 400):
@@ -221,6 +229,7 @@ class TodayOut(BaseModel):
     water_ml: float
     exercise_min: float
     sleep_min: float | None
+    steps: float
     meals: list[LogOut]
     doses: list[DoseOut]
     tips: list[dict[str, str]]
@@ -235,7 +244,9 @@ def _profile_out(p: HealthProfile) -> ProfileOut:
     return ProfileOut(enabled=p.enabled, consented_at=p.consented_at,
                       water_goal_ml=p.water_goal_ml, sleep_goal_min=p.sleep_goal_min,
                       exercise_goal_min=p.exercise_goal_min,
-                      include_in_brief=p.include_in_brief, ai_tips=p.ai_tips)
+                      include_in_brief=p.include_in_brief, ai_tips=p.ai_tips,
+                      steps_goal=p.steps_goal, sync_source=p.sync_source,
+                      last_synced_at=p.last_synced_at)
 
 
 async def _enabled(db: AsyncSession, user_id: uuid.UUID) -> HealthProfile:
@@ -347,6 +358,8 @@ async def update_profile(body: ProfileUpdate, current: CurrentUser = Depends(get
     changes = body.model_dump(exclude_unset=True)
     if changes.get("enabled") and not profile.enabled:
         profile.consented_at = utcnow()
+    if "ai_tips" in changes:
+        profile.ai_tips_cache = None
     for key, value in changes.items():
         if value is not None:
             setattr(profile, key, value)
@@ -380,8 +393,10 @@ async def today(current: CurrentUser = Depends(get_current_user),
     out = TodayOut(
         date=now.astimezone(tz).date(), goals=_profile_out(profile),
         water_ml=totals.water_ml, exercise_min=totals.exercise_min, sleep_min=totals.sleep_min,
-        meals=[_log_out(m) for m in meals], doses=await _doses_between(db, uid, start, end),
-        tips=health.tips(profile, totals, last_week, now.astimezone(tz)),
+        steps=totals.steps, meals=[_log_out(m) for m in meals],
+        doses=await _doses_between(db, uid, start, end),
+        tips=await smart.tips_for_today(db, profile, totals, last_week, now.astimezone(tz),
+                                        start, end, now),
         disclaimer=NOT_MEDICAL_ADVICE, appointments=[_appt_out(a) for a in appts],
         refills=[unseal(m.name_enc, uid) or "" for m in meds if _needs_refill(m)])
     await db.commit()
@@ -605,3 +620,159 @@ async def delete_appointment(appt_id: uuid.UUID, current: CurrentUser = Depends(
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+
+# ---- plain words ------------------------------------------------------------------------
+
+class ParseIn(BaseModel):
+    text: str = Field(min_length=2, max_length=500)
+
+
+class ParseOut(BaseModel):
+    entries: list[dict[str, Any]]
+    used_ai: bool
+
+
+@router.post("/parse", response_model=ParseOut)
+async def parse_text(body: ParseIn, current: CurrentUser = Depends(get_current_user),
+                     db: AsyncSession = Depends(get_db)) -> ParseOut:
+    """Plain words -> draft entries. Nothing is saved; the app posts the ones the user keeps."""
+    uid = current.user.id
+    profile = await _enabled(db, uid)
+    local_now = utcnow().astimezone(await user_zone(db, uid))
+    drafts, used_ai = await smart.parse_text(body.text, profile, local_now)
+    entries = []
+    for d in drafts:
+        try:
+            LogIn.model_validate({k: v for k, v in d.items() if k != "label"})
+        except ValueError:
+            continue
+        entries.append(d)
+    if not entries:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "I couldn't find anything to log. Try “drank 500 ml water”, "
+                            "“walked 30 min” or “slept 11 to 6:30”.")
+    return ParseOut(entries=entries, used_ai=used_ai)
+
+
+# ---- workout plan (approval) ------------------------------------------------------------
+
+class WorkoutIn(BaseModel):
+    goal: Literal["general", "strength", "endurance", "flexibility"] = "general"
+    days: list[int] = Field(min_length=1, max_length=7)
+    time: str = "18:00"
+    minutes: int = Field(default=30, ge=10, le=120)
+    weeks: int = Field(default=4, ge=1, le=8)
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[int]) -> list[int]:
+        return _check_days(v)
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        return _check_times([v])[0]
+
+
+class WorkoutOut(BaseModel):
+    approval_id: uuid.UUID
+    summary: str
+    sessions: list[dict[str, Any]]
+
+
+@router.post("/workout-plan", response_model=WorkoutOut, status_code=status.HTTP_201_CREATED)
+async def workout_plan(body: WorkoutIn, current: CurrentUser = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)) -> WorkoutOut:
+    """Propose a plan. Sessions become tasks only after the user approves it."""
+    uid = current.user.id
+    await _enabled(db, uid)
+    approval, sessions = await smart.propose_workout(
+        db, uid, body.goal, body.days, health.parse_hhmm(body.time), body.minutes, body.weeks,
+        utcnow())
+    return WorkoutOut(approval_id=approval.id, summary=approval.summary, sessions=sessions)
+
+
+# ---- weekly report ----------------------------------------------------------------------
+
+@router.get("/report")
+async def report(weeks_back: int = Query(default=0, ge=0, le=12),
+                 current: CurrentUser = Depends(get_current_user),
+                 db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    profile = await _enabled(db, current.user.id)
+    data = await smart.report(db, profile, utcnow() - timedelta(days=7 * weeks_back))
+    await db.commit()
+    return {**data, "disclaimer": NOT_MEDICAL_ADVICE}
+
+
+# ---- phone sync (Health Connect / HealthKit) --------------------------------------------
+
+class SyncItem(BaseModel):
+    kind: Literal["water", "sleep", "exercise", "weight", "steps"]
+    external_id: str = Field(min_length=1, max_length=160)
+    start: AwareDatetime | None = None
+    end: AwareDatetime
+    amount: float = Field(ge=0, le=200_000)
+    title: str | None = Field(default=None, max_length=80)
+
+
+class SyncIn(BaseModel):
+    source: Literal["health_connect", "healthkit"]
+    items: list[SyncItem] = Field(max_length=2000)
+
+
+class SyncOut(BaseModel):
+    received: int
+    saved: int
+    last_synced_at: datetime
+
+
+@router.post("/sync", response_model=SyncOut)
+async def sync(body: SyncIn, current: CurrentUser = Depends(get_current_user),
+               db: AsyncSession = Depends(get_db)) -> SyncOut:
+    """Upsert records read on the phone. The same record sent twice is stored once; a day's
+    steps total sent again replaces the earlier total."""
+    uid = current.user.id
+    profile = await _enabled(db, uid)
+    now = utcnow()
+    rows = []
+    for item in body.items:
+        if item.end > now + timedelta(minutes=5) or item.end < now - timedelta(days=31):
+            continue
+        if item.kind == "sleep":
+            if item.start is None or not 30 <= item.amount <= 18 * 60:
+                continue
+        if item.kind == "weight" and not 20 <= item.amount <= 400:
+            continue
+        rows.append({
+            "owner_user_id": uid, "kind": item.kind, "logged_at": item.end,
+            "amount": round(item.amount, 1), "meal_slot": None,
+            "note_enc": seal(item.title, uid) if item.title else None,
+            "data": {"start": item.start.isoformat()} if item.start else {},
+            "source": body.source, "external_id": item.external_id, "created_at": now,
+        })
+    for i in range(0, len(rows), 500):
+        stmt = insert(HealthLog).values(rows[i:i + 500])
+        await db.execute(stmt.on_conflict_do_update(
+            constraint="uq_health_logs_external",
+            set_={"amount": stmt.excluded.amount, "logged_at": stmt.excluded.logged_at,
+                  "data": stmt.excluded.data, "note_enc": stmt.excluded.note_enc}))
+    profile.sync_source = body.source
+    profile.last_synced_at = now
+    await db.commit()
+    return SyncOut(received=len(body.items), saved=len(rows), last_synced_at=now)
+
+
+@router.delete("/sync", response_model=ProfileOut)
+async def stop_sync(remove_data: bool = False, current: CurrentUser = Depends(get_current_user),
+                    db: AsyncSession = Depends(get_db)) -> ProfileOut:
+    """Stop syncing. With remove_data, also delete everything that came from the phone."""
+    uid = current.user.id
+    profile = await health.get_profile(db, uid)
+    if remove_data:
+        await db.execute(delete(HealthLog).where(HealthLog.owner_user_id == uid,
+                                                 HealthLog.source != "manual"))
+    profile.sync_source = None
+    profile.last_synced_at = None
+    await db.commit()
+    return _profile_out(profile)

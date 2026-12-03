@@ -60,3 +60,13 @@ def test_agents_never_exceed_their_autonomy() -> None:
 )
 def test_supervisor_routing(text: str, expected: list[str]) -> None:
     assert Supervisor().route(text) == expected
+
+
+def test_google_scope_spellings_count_the_same() -> None:
+    from app.integrations import google
+
+    granted = google.normalize_scopes([
+        "openid", "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose"])
+    assert set(google.SCOPES["gmail"]) <= set(granted)

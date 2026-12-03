@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import crypto
 from app.core.config import get_settings
+from app.core.logging import log
 from app.core.security import hash_token
 from app.integrations import google
 from app.models import AuditLog, Connection, EmailSyncState, OAuthState
@@ -78,6 +79,8 @@ async def finish_connect(db: AsyncSession, state: str, code: str | None,
     await db.commit()
 
     back = pending.return_to
+    if error:
+        log.info("google_connect_failed", service=pending.service, reason=f"google:{error}")
     if error == "access_denied":
         return _with_query(back, status="error", reason="access_denied",
                            service=pending.service)
@@ -85,20 +88,32 @@ async def finish_connect(db: AsyncSession, state: str, code: str | None,
         return _with_query(back, status="cancelled", service=pending.service)
     try:
         tokens = await google.exchange_code(code, pending.code_verifier, time.time())
-    except (google.GoogleError, httpx.HTTPError):
-        return _with_query(back, status="error", reason="exchange_failed")
+    except (google.GoogleError, httpx.HTTPError) as exc:
+        log.warning("google_connect_failed", service=pending.service, reason="exchange_failed",
+                    detail=str(exc)[:120])
+        return _with_query(back, status="error", reason="exchange_failed",
+                           service=pending.service)
 
     if not set(google.SCOPES[pending.service]) <= set(tokens.scopes):
         # The user unticked the permission on Google's screen.
+        log.info("google_connect_failed", service=pending.service,
+                 reason="permission_not_granted",
+                 missing=sorted(set(google.SCOPES[pending.service]) - set(tokens.scopes)))
         await _safe_revoke(tokens.refresh_token or tokens.access_token)
-        return _with_query(back, status="error", reason="permission_not_granted")
+        return _with_query(back, status="error", reason="permission_not_granted",
+                           service=pending.service)
     if not tokens.refresh_token:
-        return _with_query(back, status="error", reason="no_refresh_token")
+        log.info("google_connect_failed", service=pending.service, reason="no_refresh_token")
+        return _with_query(back, status="error", reason="no_refresh_token",
+                           service=pending.service)
     try:
         connected_email = await google.account_email(tokens.access_token)
-    except (google.GoogleError, httpx.HTTPError):
+    except (google.GoogleError, httpx.HTTPError) as exc:
+        log.warning("google_connect_failed", service=pending.service,
+                    reason="account_unavailable", detail=str(exc)[:120])
         await _safe_revoke(tokens.refresh_token or tokens.access_token)
-        return _with_query(back, status="error", reason="account_unavailable")
+        return _with_query(back, status="error", reason="account_unavailable",
+                           service=pending.service)
 
     blob = json.dumps({"access_token": tokens.access_token, "expires_at": tokens.expires_at,
                        "refresh_token": tokens.refresh_token})
