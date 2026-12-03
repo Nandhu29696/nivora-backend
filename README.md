@@ -133,7 +133,7 @@ You need Docker Desktop and [uv](https://docs.astral.sh/uv/). All commands run f
 cp .env.example .env          # PowerShell: Copy-Item .env.example .env
 ```
 
-Change the passwords and `JWT_SIGNING_KEY` in `.env`, and set the database parts: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST` and `POSTGRES_PORT`. The app builds its connection from them. Tests use `POSTGRES_TEST_DB` (default `personal_ai_agent_test`) on the same server; create that database once, and keep it separate from `POSTGRES_DB`, because tests empty it.
+Change the passwords and `JWT_SIGNING_KEY` in `.env`, and set the database parts: `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` and `DB_PORT`. The app builds its connection from them; the local Docker Compose file also uses `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DB_PORT`. `POSTGRES_*` aliases remain supported by the app. Tests use `POSTGRES_TEST_DB` (default `personal_ai_agent_test`) on the same server; Docker creates that database automatically, while for your own PostgreSQL server create it once. Keep it separate from `DB_NAME`, because tests empty it.
 
 You can use your own PostgreSQL 16 or later (create the database, then step 3), or the Docker one in step 2.
 
@@ -141,7 +141,7 @@ You can use your own PostgreSQL 16 or later (create the database, then step 3), 
 
 ```bash
 docker compose -f infra/docker-compose.yml --env-file .env up -d mailpit
-# Only if you use the Docker database (then POSTGRES_USER=personal_ai_agent_admin, POSTGRES_DB=personal_ai_agent_db):
+# Start PostgreSQL too when using the Docker database configured by DB_* in .env:
 docker compose -f infra/docker-compose.yml --env-file .env up -d postgres
 ```
 

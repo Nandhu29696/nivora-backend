@@ -6,17 +6,17 @@ services:
     container_name: personal-ai-agent-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: personal_ai_agent_db
-      POSTGRES_USER: personal_ai_agent_admin
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-personal_ai_agent_db}
+      POSTGRES_USER: ${DB_USER:-personal_ai_agent_admin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       PERSONAL_AI_AGENT_APP_PASSWORD: ${PERSONAL_AI_AGENT_APP_PASSWORD:?set PERSONAL_AI_AGENT_APP_PASSWORD in .env}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"   # localhost only
+      - "127.0.0.1:${DB_PORT:-5432}:5432"   # localhost only
     volumes:
       - personal_ai_agent_pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U personal_ai_agent_admin -d personal_ai_agent_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-personal_ai_agent_admin} -d ${DB_NAME:-personal_ai_agent_db}"]
       interval: 5s
       timeout: 5s
       retries: 10
