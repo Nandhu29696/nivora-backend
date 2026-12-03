@@ -15,6 +15,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.security import hash_token
+from app.services import usage
 
 transport: httpx.AsyncBaseTransport | None = None
 PHONE = re.compile(r"^\+[1-9]\d{7,14}$")  # E.164
@@ -75,7 +76,8 @@ async def send_template(to: str, template: str, text: str) -> str:
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=10, transport=transport) as client:
+        async with httpx.AsyncClient(timeout=10, transport=transport,
+                                     event_hooks=usage.http_hooks("whatsapp")) as client:
             res = await client.post(url, json=body,
                                     headers={"Authorization": f"Bearer {s.whatsapp_access_token}"})
     except httpx.HTTPError as exc:

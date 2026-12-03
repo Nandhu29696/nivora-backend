@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
 from app.core.logging import log
+from app.services import usage
 
 Profile = Literal["fast", "general"]
 
@@ -39,8 +40,10 @@ def is_configured(profile: Profile = "general") -> bool:
 
 
 async def complete_json[T: BaseModel](
-    profile: Profile, system: str, user: str, schema: type[T]
+    profile: Profile, system: str, user: str, schema: type[T], *, agent: str | None = None
 ) -> T:
+    """`agent` names who is asking, for the admin usage page; by default the agent the
+    current request or worker job belongs to."""
     if not is_configured(profile):
         raise LLMNotConfigured
     s = get_settings()
@@ -53,6 +56,7 @@ async def complete_json[T: BaseModel](
     )
     messages = [{"role": "system", "content": instructions}, {"role": "user", "content": user}]
 
+    model = _model(profile)
     for attempt in (1, 2):
         started = time.monotonic()
         try:
@@ -60,20 +64,28 @@ async def complete_json[T: BaseModel](
                 res = await c.post(
                     f"{s.llm_base_url.rstrip('/')}/chat/completions",
                     headers=headers,
-                    json={"model": _model(profile), "messages": messages, "temperature": 0.2,
+                    json={"model": model, "messages": messages, "temperature": 0.2,
                           "response_format": {"type": "json_object"}},
                 )
             res.raise_for_status()
             body = res.json()
             content = body["choices"][0]["message"]["content"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            await usage.record("llm", ok=False, operation=profile, agent=agent, model=model,
+                               http_status=status,
+                               latency_ms=int((time.monotonic() - started) * 1000))
             raise LLMError(f"Model request failed: {type(exc).__name__}") from exc
 
-        usage = body.get("usage") or {}
+        tokens = body.get("usage") or {}
+        latency_ms = int((time.monotonic() - started) * 1000)
         log.info("llm_call", profile=profile, attempt=attempt,
-                 prompt_tokens=usage.get("prompt_tokens"),
-                 completion_tokens=usage.get("completion_tokens"),
-                 latency_ms=int((time.monotonic() - started) * 1000))
+                 prompt_tokens=tokens.get("prompt_tokens"),
+                 completion_tokens=tokens.get("completion_tokens"), latency_ms=latency_ms)
+        await usage.record("llm", ok=True, operation=profile, agent=agent, model=model,
+                           http_status=res.status_code, latency_ms=latency_ms,
+                           prompt_tokens=tokens.get("prompt_tokens"),
+                           completion_tokens=tokens.get("completion_tokens"))
         try:
             return schema.model_validate_json(_strip_fences(content))
         except ValidationError as exc:

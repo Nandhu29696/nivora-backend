@@ -3,6 +3,7 @@ doesn't block the others."""
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import Protocol
@@ -18,6 +19,7 @@ from app.core.logging import log
 from app.core.mailer import send_email
 from app.models import Device, Notification, NotificationPreference, User, WebPushSubscription
 from app.notifications import whatsapp
+from app.services import usage
 
 
 @dataclass
@@ -41,11 +43,16 @@ class EmailChannel:
         msg["To"] = user.email
         msg["Subject"] = n.title
         msg.set_content(f"{n.body}\n\n— Personal AI Agent")
+        started = time.monotonic()
         try:
             await send_email(msg)
         except (aiosmtplib.SMTPException, OSError) as exc:
             log.warning("email_send_failed", error=type(exc).__name__)
+            await usage.record("smtp", ok=False, operation=s.smtp_host,
+                               latency_ms=int((time.monotonic() - started) * 1000))
             return ChannelResult(False, f"email failed: {type(exc).__name__}", retry=True)
+        await usage.record("smtp", ok=True, operation=s.smtp_host,
+                           latency_ms=int((time.monotonic() - started) * 1000))
         return ChannelResult(True, "sent")
 
 
@@ -82,7 +89,8 @@ class PushChannel:
         if s.expo_access_token:
             headers["Authorization"] = f"Bearer {s.expo_access_token}"
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(timeout=10,
+                                         event_hooks=usage.http_hooks("expo_push")) as client:
                 res = await client.post(s.expo_push_url, json=messages, headers=headers)
             res.raise_for_status()
             tickets = res.json().get("data", [])
@@ -111,6 +119,8 @@ class PushChannel:
         ok, retry = 0, False
         for sub in subs:
             info = {"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}
+            host = httpx.URL(sub.endpoint).host
+            started = time.monotonic()
             try:
                 # pywebpush is synchronous; keep the event loop free while it talks to the
                 # browser's push service.
@@ -119,8 +129,12 @@ class PushChannel:
                     vapid_private_key=s.vapid_private_key,
                     vapid_claims={"sub": s.vapid_subject}, timeout=10)
                 ok += 1
+                await usage.record("web_push", ok=True, operation=host,
+                                   latency_ms=int((time.monotonic() - started) * 1000))
             except WebPushException as exc:
                 code = getattr(exc.response, "status_code", None)
+                await usage.record("web_push", ok=False, operation=host, http_status=code,
+                                   latency_ms=int((time.monotonic() - started) * 1000))
                 if code in (404, 410):
                     # The browser unsubscribed or the subscription expired.
                     await db.execute(delete(WebPushSubscription)

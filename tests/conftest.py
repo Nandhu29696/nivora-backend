@@ -33,8 +33,10 @@ from app.core.config import get_settings  # noqa: E402
 from app.core.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
+from app.services import usage  # noqa: E402
 
 app.state.telemetry_session_factory = None
+usage.session_factory = None  # tests turn usage tracking on where they check it
 
 TEST_DB_URL = get_settings().test_database_url
 

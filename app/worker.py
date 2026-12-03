@@ -30,6 +30,7 @@ from app.models import JobExecution, JobRun, Notification, Reminder, WorkerHeart
 from app.models.base import utcnow
 from app.news.service import digests_due, refresh_job
 from app.notifications.service import deliver, notify_for_reminder
+from app.services import usage
 from app.travel.service import check_trips
 from app.weather.service import check_due_places
 
@@ -78,9 +79,10 @@ async def _job(name: str, fn: Callable[[AsyncSession, datetime], Awaitable[int]]
         log.exception("worker_job_status_write_failed", job=name, phase="start")
 
     try:
-        async with SessionLocal() as db:
-            result_count = await fn(db, started_at)
-            await db.commit()
+        with usage.acting_as(usage.JOB_AGENTS.get(name, "system")):
+            async with SessionLocal() as db:
+                result_count = await fn(db, started_at)
+                await db.commit()
     except Exception as exc:  # noqa: BLE001
         completed_at = utcnow()
         duration_ms = int((time.monotonic() - started_clock) * 1000)
@@ -202,11 +204,18 @@ async def tick() -> dict[str, int]:
         "rules_fired": await _job("rules", rules_due),
         "briefs_sent": await _job("brief", briefs_due),
         "notifications_processed": await _job("deliver", deliver_due_notifications),
+        "usage_pruned": await _job("usage_prune", _prune_usage),
     }
+
+
+async def _prune_usage(_db: AsyncSession, now: datetime) -> int:
+    await usage.prune(now)
+    return 0
 
 
 async def main() -> None:
     configure_logging()
+    usage.session_factory = SessionLocal
     get_settings().require_safe()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

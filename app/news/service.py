@@ -24,7 +24,7 @@ from app.models import JobRun, NewsDigest, NewsPreference, NewsStory, Profile, S
 from app.news.feeds import DEFAULT_TOPICS, FEEDS, Feed
 from app.news.text import SAME_STORY, Ranked, clean, rank, similarity, tokens
 from app.notifications.service import notify
-from app.services import llm
+from app.services import llm, usage
 from app.services.timeutil import zone
 
 transport: httpx.AsyncBaseTransport | None = None  # tests swap in a MockTransport
@@ -126,7 +126,8 @@ async def refresh(db: AsyncSession, now: datetime, force: bool = False) -> int:
 
     sem = asyncio.Semaphore(6)
     headers = {"User-Agent": "PersonalAIAgentNews/0.1 (+personal news digest)"}
-    async with httpx.AsyncClient(timeout=15, transport=transport, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=15, transport=transport, headers=headers,
+                                 event_hooks=usage.http_hooks("news_feeds")) as client:
         async def one(topic: str, feed: Feed) -> tuple[str, list[Item]]:
             async with sem:
                 return topic, await _fetch(client, feed, now)

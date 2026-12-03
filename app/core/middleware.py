@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.core.logging import log
 from app.models import RequestLog
 from app.models.base import utcnow
+from app.services import usage
 
 _API_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -70,6 +71,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request_id = incoming if 8 <= len(incoming) <= 64 and incoming.isascii() \
             and incoming.replace("-", "").isalnum() else uuid.uuid4().hex
         structlog.contextvars.bind_contextvars(request_id=request_id)
+        usage.set_agent(usage.agent_for_path(request.url.path))
         started = time.monotonic()
         try:
             response = await call_next(request)

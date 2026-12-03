@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.core.config import get_settings
+from app.services import usage
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - an endpoint, not a secret
@@ -44,7 +45,8 @@ class GoogleError(Exception):
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=10, transport=transport)
+    return httpx.AsyncClient(timeout=10, transport=transport,
+                             event_hooks=usage.http_hooks(usage.google_service))
 
 
 async def account_email(access_token: str) -> str:

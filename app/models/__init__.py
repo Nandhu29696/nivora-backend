@@ -35,6 +35,7 @@ from app.models.tasks import (
     Task,
     WebPushSubscription,
 )
+from app.models.usage import ApiUsage, LlmPrice
 from app.models.user import (
     AuditLog,
     AuthSession,
@@ -46,6 +47,8 @@ from app.models.user import (
 )
 
 __all__ = [
+    "ApiUsage",
+    "LlmPrice",
     "ActionExecution",
     "Appointment",
     "AssistantSettings",

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.core.config import get_settings
+from app.services import usage
 
 transport: httpx.AsyncBaseTransport | None = None
 CACHE_SECONDS = 600
@@ -64,7 +65,8 @@ _range_cache: dict[tuple[float, float, str, str], tuple[float, list[Day]]] = {}
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=10, transport=transport)
+    return httpx.AsyncClient(timeout=10, transport=transport,
+                             event_hooks=usage.http_hooks("open_meteo"))
 
 
 async def search(query: str) -> list[PlaceResult]:

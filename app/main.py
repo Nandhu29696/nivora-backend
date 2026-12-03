@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.services import usage
 
 configure_logging()
 settings = get_settings()
@@ -20,6 +21,7 @@ app = FastAPI(
     redoc_url=None,
 )
 app.state.telemetry_session_factory = SessionLocal
+usage.session_factory = SessionLocal
 
 if settings.cors_allowed_origins:
     app.add_middleware(
