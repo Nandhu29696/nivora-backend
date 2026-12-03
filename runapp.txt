@@ -1,0 +1,141 @@
+NIVORA AI - LOCAL APP STARTUP (WINDOWS / POWERSHELL)
+===================================================
+
+This project runs as three local processes:
+  1. Backend API (FastAPI) on port 8010
+  2. Background worker (reminders and notifications)
+  3. Mobile app (Expo) on port 8081
+
+PostgreSQL and Mailpit run in Docker. Run commands in separate PowerShell
+terminals where noted. Keep the backend and mobile folders side by side as
+they are in this workspace.
+
+PREREQUISITES
+-------------
+- Docker Desktop running
+- Python 3.12 or newer and uv
+- Node.js and npm
+- Android Studio / Android SDK for an Android emulator or device (optional)
+
+1. CONFIGURE THE BACKEND
+------------------------
+Open PowerShell in the backend folder:
+
+  cd "D:\project\AI Modules\Nivora AI\backend"
+
+Create the local environment file:
+
+  Copy-Item .env.example .env
+
+Edit backend\.env before starting services. Set unique local values for:
+  DB_NAME=personal_ai_agent
+  DB_USER=postgres
+  DB_PASSWORD=<your-local-database-password>
+  DB_HOST=localhost
+  DB_PORT=5432
+  PERSONAL_AI_AGENT_APP_PASSWORD=<another-local-password>
+  JWT_SIGNING_KEY=<a-long-random-secret>
+
+DB_PASSWORD and PERSONAL_AI_AGENT_APP_PASSWORD must not be left as
+"change_me"; the Docker database uses both. Keep .env private and do not
+commit it. For local sign-in without Google, leave
+AUTH_DEV_LOGIN_ENABLED=true and APP_ENV=local. LLM and OAuth credentials are
+optional for basic local use.
+
+2. START LOCAL SERVICES
+-----------------------
+From the backend folder, start PostgreSQL and Mailpit:
+
+  docker compose -f infra/docker-compose.yml --env-file .env up -d postgres mailpit
+
+Check that PostgreSQL is healthy:
+
+  docker compose -f infra/docker-compose.yml --env-file .env ps
+
+Mailpit captures locally sent email. Open http://localhost:8025 to view it.
+If you use an existing local PostgreSQL server instead, do not start the
+postgres service; configure its connection in backend\.env.
+
+3. INSTALL BACKEND DEPENDENCIES AND PREPARE THE DATABASE
+--------------------------------------------------------
+In the backend folder:
+
+  uv sync
+  uv run alembic upgrade head
+
+Run migrations again after pulling code that adds database migrations.
+
+4. START THE BACKEND API
+------------------------
+In a dedicated PowerShell terminal, from the backend folder:
+
+  uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8010
+
+Keep this terminal open. Check the API at:
+  API docs:       http://localhost:8010/docs
+  Database check: http://localhost:8010/health/db
+
+5. START THE BACKGROUND WORKER
+------------------------------
+Open a second backend PowerShell terminal:
+
+  cd "D:\project\AI Modules\Nivora AI\backend"
+  uv run python -m app.worker
+
+Keep this terminal open while testing reminders and notifications.
+
+6. CONFIGURE AND START THE MOBILE APP
+-------------------------------------
+Open another PowerShell terminal:
+
+  cd "D:\project\AI Modules\Nivora AI\mobile"
+  Copy-Item .env.example .env
+
+Edit mobile\.env and set EXPO_PUBLIC_API_BASE_URL for the device you will run:
+  Web in this PC:       http://localhost:8010
+  Android emulator:     http://10.0.2.2:8010
+  USB-connected phone:  http://localhost:8010 (after adb reverse below)
+  Phone over Wi-Fi:     http://<this-PC-LAN-IP>:8010
+
+Install JavaScript dependencies and start Expo:
+
+  npm ci
+  npx expo start
+
+In Expo, press "a" to open an Android emulator, or scan the QR code with
+Expo Go on a phone. To run the web app instead, stop Expo with Ctrl+C and run:
+
+  npx expo start --web
+
+For Android emulator access, use the emulator URL above. For a USB-connected
+Android phone, with USB debugging enabled and the device connected, run:
+
+  adb devices
+  adb reverse tcp:8010 tcp:8010
+  adb reverse tcp:8081 tcp:8081
+
+Then start or reload Expo. Re-run both adb reverse commands after reconnecting
+the phone. Expo Go supports local development sign-in; native Google sign-in
+and push notifications require an Android development build.
+
+7. SIGN IN AND VERIFY
+---------------------
+- Make sure the API, worker, and Expo terminals are still running.
+- Open the app and use Dev sign-in, or create an account with email/password.
+- Visit http://localhost:8010/docs to verify the API is reachable.
+- Visit http://localhost:8025 to see emails captured by Mailpit.
+- To test a reminder, create a task, choose "In 1 min (test)" from its bell,
+  approve it, and wait for the worker to deliver it.
+
+STOPPING AND RESTARTING
+-----------------------
+- Stop the API, worker, and Expo by pressing Ctrl+C in their terminals.
+- Stop the local containers, while preserving the database, with:
+
+  cd "D:\project\AI Modules\Nivora AI\backend"
+  docker compose -f infra/docker-compose.yml --env-file .env down
+
+- On the next run, start containers again (Step 2), then start the API,
+  worker, and mobile app (Steps 4-6).
+- Do not add "-v" to the Docker down command unless you intentionally want
+  to permanently delete the local PostgreSQL data.
