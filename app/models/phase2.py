@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, UniqueConstraint, text
@@ -48,6 +48,18 @@ class WeatherAlertLog(Base):
     )
     alert_key: Mapped[str] = mapped_column(String(100))  # "2026-11-29:heavy_rain"
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ClimateWatch(Base):
+    """Daily heads-up about major climate news (heatwaves, floods, wildfires, records)."""
+
+    __tablename__ = "climate_watch"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_sent_on: Mapped[date | None]
+    last_story_id: Mapped[uuid.UUID | None]
 
 
 # ---------- Email Agent ----------

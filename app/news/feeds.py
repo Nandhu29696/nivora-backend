@@ -20,6 +20,7 @@ TOPICS: dict[str, str] = {
     "technology": "Technology",
     "science": "Science",
     "health": "Health",
+    "climate": "Climate",
     "sport": "Sport",
     "entertainment": "Entertainment",
 }
@@ -48,6 +49,10 @@ FEEDS: dict[str, list[Feed]] = {
         Feed("The Guardian", "https://www.theguardian.com/science/rss"),
     ],
     "health": [Feed("BBC News", "https://feeds.bbci.co.uk/news/health/rss.xml")],
+    "climate": [
+        Feed("The Guardian", "https://www.theguardian.com/environment/climate-crisis/rss"),
+        Feed("The Guardian", "https://www.theguardian.com/environment/rss"),
+    ],
     "sport": [
         Feed("BBC Sport", "https://feeds.bbci.co.uk/sport/rss.xml"),
         Feed("The Guardian", "https://www.theguardian.com/uk/sport/rss"),

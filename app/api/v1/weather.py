@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser, get_current_user
 from app.core.database import get_db
 from app.integrations import open_meteo
-from app.models import SavedPlace
+from app.models import ClimateWatch, SavedPlace
 from app.services.timeutil import is_valid_zone
+from app.weather import climate
 from app.weather import service as weather
 
 router = APIRouter(prefix="/weather", tags=["weather"])
@@ -140,4 +141,28 @@ async def forecast(place_id: uuid.UUID | None = None,
         fc = await open_meteo.forecast(place.latitude, place.longitude)
     except open_meteo.WeatherError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
-    return weather.forecast_view(place, fc)
+    return weather.forecast_view(place, fc, await weather.air_or_none(place))
+
+
+class ClimateWatchIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/climate-watch")
+async def get_climate_watch(current: CurrentUser = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Whether the daily climate-news heads-up is on (it is by default)."""
+    watch = await db.get(ClimateWatch, current.user.id)
+    sent = watch.last_sent_on if watch else None
+    return {"enabled": True if watch is None else watch.enabled,
+            "last_sent_on": sent.isoformat() if sent else None}
+
+
+@router.put("/climate-watch")
+async def set_climate_watch(body: ClimateWatchIn, current: CurrentUser = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    watch = await climate.get_watch(db, current.user.id)
+    watch.enabled = body.enabled
+    await db.commit()
+    return {"enabled": watch.enabled,
+            "last_sent_on": watch.last_sent_on.isoformat() if watch.last_sent_on else None}

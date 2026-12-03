@@ -1,0 +1,102 @@
+"""Climate watch: at most one heads-up a day about major climate news.
+
+It reads the stories the News Agent has already gathered (no extra feeds or model calls)
+and picks the most relevant climate story from the last day: a heatwave, flood, wildfire,
+record temperatures, a global-warming report. A story that names the user's own place or
+country comes first and is marked "Near you". Turned on by default for anyone with a saved
+weather place; it can be switched off on the Weather page.
+"""
+
+import re
+import uuid
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.logging import log
+from app.models import ClimateWatch, NewsStory, SavedPlace
+from app.notifications.service import notify
+from app.services.timeutil import user_zone
+
+WINDOW = timedelta(hours=24)
+# Strong words name an event or a finding; weak ones only count in the climate topic.
+STRONG = re.compile(
+    r"\b(heat ?waves?|wildfires?|bushfires?|forest fires?|floods?|flooding|flash floods?|"
+    r"droughts?|cyclones?|hurricanes?|typhoons?|cloudbursts?|landslides?|monsoon|"
+    r"hottest|record (?:heat|temperatures?|high|low|rainfall)|global warming|climate (?:crisis|"
+    r"change|emergency)|el ni[nñ]o|la ni[nñ]a|sea[- ]level|glaciers?|ice sheets?|"
+    r"coral bleaching|smog|air pollution|extreme weather|cold wave|blizzards?)\b", re.I)
+WEAK = re.compile(r"\b(climate|emissions?|carbon|warming|weather|environment\w*)\b", re.I)
+TOPICS = ("climate", "science", "world", "top")
+
+
+def _place_words(place: SavedPlace) -> list[str]:
+    """City, region and country from "Leeds, England, United Kingdom"."""
+    return [p.strip() for p in place.name.split(",") if len(p.strip()) >= 3][:3]
+
+
+def score(story: NewsStory, words: list[str]) -> tuple[int, bool]:
+    """How relevant a story is (0 = not a climate story), and whether it names the place."""
+    text = f"{story.title} {story.summary or ''}"
+    strong = len(STRONG.findall(text))
+    if not strong and not (story.topic == "climate" and WEAK.search(story.title)):
+        return 0, False
+    near = any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in words)
+    points = strong * 3 + (2 if story.topic == "climate" else 0) + len(story.sources)
+    return points + (10 if near else 0), near
+
+
+async def pick(db: AsyncSession, place: SavedPlace, now: datetime,
+               skip: uuid.UUID | None = None) -> tuple[NewsStory, bool] | None:
+    stories = (await db.scalars(select(NewsStory).where(
+        NewsStory.published_at >= now - WINDOW, NewsStory.topic.in_(TOPICS)))).all()
+    words = _place_words(place)
+    best: tuple[int, NewsStory, bool] | None = None
+    for story in stories:
+        if story.id == skip:
+            continue
+        points, near = score(story, words)
+        if points and (best is None or points > best[0]):
+            best = (points, story, near)
+    return (best[1], best[2]) if best else None
+
+
+async def get_watch(db: AsyncSession, user_id: uuid.UUID) -> ClimateWatch:
+    watch = await db.get(ClimateWatch, user_id)
+    if watch is None:
+        watch = ClimateWatch(user_id=user_id, enabled=True)
+        db.add(watch)
+        await db.flush()
+    return watch
+
+
+async def watch_due(db: AsyncSession, now: datetime) -> int:
+    """Worker job: one climate heads-up a day for each user with a saved place."""
+    places = (await db.scalars(
+        select(SavedPlace).where(SavedPlace.is_primary.is_(True))
+        .outerjoin(ClimateWatch, ClimateWatch.user_id == SavedPlace.owner_user_id)
+        .where((ClimateWatch.user_id.is_(None)) | (ClimateWatch.enabled.is_(True)))
+        .limit(200))).all()
+    sent = 0
+    for place in places:
+        try:
+            tz = await user_zone(db, place.owner_user_id)
+            local = now.astimezone(tz)
+            watch = await get_watch(db, place.owner_user_id)
+            # Once a day, and not before 8am so it doesn't land overnight.
+            if watch.last_sent_on == local.date() or local.hour < 8:
+                continue
+            found = await pick(db, place, now, skip=watch.last_story_id)
+            if found is None:
+                continue
+            story, near = found
+            title = ("Near you: " if near else "Climate watch: ") + story.title
+            body = (story.summary or "")[:240] or "Open News to read more."
+            await notify(db, place.owner_user_id, "weather", title[:200], body, now)
+            watch.last_sent_on, watch.last_story_id = local.date(), story.id
+            sent += 1
+        except Exception:  # noqa: BLE001 - one user must not stop the others
+            log.exception("climate_watch_failed")
+    await db.commit()
+    return sent

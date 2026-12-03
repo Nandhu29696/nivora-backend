@@ -8,6 +8,7 @@ from app.models.health import (
 )
 from app.models.integrations import Connection, OAuthState
 from app.models.phase2 import (
+    ClimateWatch,
     EmailMessage,
     EmailSyncState,
     EmailThreadInsight,
@@ -80,6 +81,7 @@ __all__ = [
     "Reminder",
     "Role",
     "SavedPlace",
+    "ClimateWatch",
     "StandingRule",
     "Task",
     "Trip",

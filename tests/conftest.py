@@ -104,3 +104,5 @@ async def plain_client() -> AsyncIterator[AsyncClient]:
 def _fresh_rate_limits() -> None:
     """Every test starts with empty counters and doesn't write telemetry to the app database."""
     ratelimit.reset()
+    from app.integrations import open_meteo  # noqa: PLC0415
+    open_meteo._air_cache.clear()  # air quality is cached for 30 minutes

@@ -169,6 +169,7 @@ class Settings(BaseSettings):
     # Weather Agent (Open-Meteo: no key; free tier is for non-commercial use)
     open_meteo_base_url: str = "https://api.open-meteo.com/v1"
     open_meteo_geocoding_url: str = "https://geocoding-api.open-meteo.com/v1"
+    open_meteo_air_url: str = "https://air-quality-api.open-meteo.com/v1"
     weather_check_minutes: int = 30
 
     # Email Agent (Gmail)

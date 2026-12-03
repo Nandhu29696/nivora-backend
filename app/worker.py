@@ -33,6 +33,7 @@ from app.news.service import digests_due, refresh_job
 from app.notifications.service import deliver, notify_for_reminder
 from app.services import usage
 from app.travel.service import check_trips
+from app.weather.climate import watch_due as climate_watch_due
 from app.weather.service import check_due_places
 
 BATCH = 50
@@ -197,6 +198,7 @@ async def tick() -> dict[str, int]:
         "reminders_fired": await _job("reminders", fire_due_reminders),
         "calendar_tasks": await _job("calendar", calendar_sync.sync_due),
         "weather_alerts": await _job("weather", check_due_places),
+        "climate_watch": await _job("climate_watch", climate_watch_due),
         "emails_synced": await _job("gmail", sync_due),
         "news_stories_updated": await _job("news_refresh", refresh_job),
         "news_digests": await _job("news_digest", digests_due),

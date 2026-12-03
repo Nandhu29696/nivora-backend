@@ -52,15 +52,21 @@ class FakeMeteo:
     def __init__(self) -> None:
         self.calls = 0
         self.heavy_rain = True
+        self.aqi = 40
+        self.daily_extra: dict = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if "geocoding" in str(request.url):
             return httpx.Response(200, json={"results": [
                 {"name": "Leeds", "admin1": "England", "country": "United Kingdom",
                  "latitude": 53.8, "longitude": -1.55, "timezone": "Europe/London"}]})
-        self.calls += 1
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
         times = [(now + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(24)]
+        if "air-quality" in str(request.url):
+            return httpx.Response(200, json={
+                "current": {"time": times[0], "us_aqi": self.aqi, "pm2_5": 9.5},
+                "hourly": {"time": times, "us_aqi": [self.aqi + (i % 5) for i in range(24)]}})
+        self.calls += 1
         rain = [5.0 if self.heavy_rain and 2 <= i <= 4 else 0.0 for i in range(24)]
         return httpx.Response(200, json={
             "timezone": "GMT", "utc_offset_seconds": 0,
@@ -72,7 +78,7 @@ class FakeMeteo:
                        "wind_gusts_10m": [25.0] * 24},
             "daily": {"time": ["2026-11-29", "2026-11-30"], "weather_code": [65, 3],
                       "temperature_2m_max": [12.0, 10.0], "temperature_2m_min": [8.0, 6.0],
-                      "precipitation_probability_max": [95, 20]},
+                      "precipitation_probability_max": [95, 20], **self.daily_extra},
         })
 
 
@@ -81,6 +87,7 @@ def meteo(monkeypatch) -> FakeMeteo:
     fake = FakeMeteo()
     monkeypatch.setattr(open_meteo, "transport", httpx.MockTransport(fake.handler))
     monkeypatch.setattr(open_meteo, "_cache", {})
+    monkeypatch.setattr(open_meteo, "_air_cache", {})
     return fake
 
 
