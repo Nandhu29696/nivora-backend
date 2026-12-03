@@ -27,6 +27,10 @@ for _name, _value in {"HOST": "127.0.0.1", "PORT": "1", "USERNAME": "", "PASSWOR
 _EMAIL = {"HOST": "127.0.0.1", "PORT": "1", "HOST_USER": "", "HOST_PASSWORD": ""}
 for _name, _value in _EMAIL.items():
     os.environ[f"EMAIL_{_name}"] = _value
+# Nor a real AI model: tests that need one fake it themselves.
+for _name in ("BASE_URL", "API_KEY", "MODEL_FAST", "MODEL_GENERAL"):
+    os.environ[f"LLM_{_name}"] = ""
+os.environ["TRAVEL_CURRENCY"] = "GBP"  # tests check £ amounts, whatever .env prefers
 
 from app.core import ratelimit  # noqa: E402
 from app.core.config import get_settings  # noqa: E402

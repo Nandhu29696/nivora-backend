@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 
 from fastapi.concurrency import run_in_threadpool
@@ -5,6 +6,7 @@ from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 
 from app.auth.errors import AuthError
+from app.services import usage
 
 
 @dataclass(frozen=True)
@@ -24,10 +26,17 @@ def _verify_sync(raw: str, audience: str) -> dict:
 async def verify_google_id_token(raw: str, audience: str) -> GoogleIdentity:
     if not audience:
         raise AuthError("Google sign-in is not configured on the server")
+    started = time.monotonic()
+    reached = False
     try:
         claims = await run_in_threadpool(_verify_sync, raw, audience)
+        reached = True
     except ValueError as exc:
+        reached = True  # Google answered; the token itself was bad
         raise AuthError("Google token is invalid or expired") from exc
+    finally:
+        await usage.record("google_account", ok=reached, operation="verify_id_token",
+                           latency_ms=int((time.monotonic() - started) * 1000))
     if not claims.get("email_verified"):
         raise AuthError("Google account email is not verified")
     return GoogleIdentity(

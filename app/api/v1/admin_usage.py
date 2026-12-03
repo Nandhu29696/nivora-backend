@@ -59,13 +59,14 @@ AGENT_SERVICES: dict[str, list[str]] = {
     "travel": ["open_meteo", "llm"],
     "health": ["llm", "open_meteo"],
     "assistant": ["llm", "open_meteo"],
-    "system": ["google_account"],
+    "system": ["google_account", "smtp"],
 }
 
 EXTRA_AGENTS = {
     "assistant": ("Assistant", "Routes questions to the right agent, runs standing rules and "
                                "builds the morning brief.", ["Ask", "Rules", "Morning brief"]),
-    "system": ("System", "Sign-in and connecting Google accounts.", ["Sign-in", "Connections"]),
+    "system": ("System", "Sign-in, account emails and connecting Google accounts.",
+               ["Sign-in", "Connections"]),
 }
 
 

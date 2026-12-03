@@ -23,6 +23,7 @@ from app.agents.base import AutonomyLevel, ProposedAction
 from app.core.config import get_settings
 from app.models import ActionExecution, Approval, AuditLog, Reminder, Task
 from app.models.base import utcnow
+from app.services import usage
 
 _LEVEL_ORDER = [AutonomyLevel.L0_READ, AutonomyLevel.L1_DRAFT, AutonomyLevel.L2_ACT,
                 AutonomyLevel.L3_COMMIT]
@@ -190,9 +191,11 @@ async def approve(
 
     approval.decided_at = now
     try:
-        async with db.begin_nested():
-            result = await EXECUTORS[approval.action_type](db, user_id, approval.id,
-                                                           approval.payload)
+        # Count any outside calls the action makes against the agent that proposed it.
+        with usage.acting_as(approval.agent):
+            async with db.begin_nested():
+                result = await EXECUTORS[approval.action_type](db, user_id, approval.id,
+                                                               approval.payload)
         approval.status = "executed"
         execution = ActionExecution(approval_id=approval.id, idempotency_key=key,
                                     status="succeeded", result=result)

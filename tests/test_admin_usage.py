@@ -66,3 +66,36 @@ async def test_usage_is_admin_only(client: AsyncClient) -> None:
     assert (await client.get("/api/v1/admin/usage", headers=h)).status_code == 403
     assert (await client.put("/api/v1/admin/usage/prices", headers=h, json={
         "model": "m", "input_per_million": 1, "output_per_million": 1})).status_code == 403
+
+
+async def test_approved_action_counts_against_the_proposing_agent(
+        client: AsyncClient, db_session_factory, monkeypatch) -> None:
+    """An approved action runs under /approvals, but its outside calls belong to its agent."""
+    from pydantic import BaseModel
+    from sqlalchemy import select
+
+    from app.agents.base import AutonomyLevel, ProposedAction
+    from app.models import User
+    from app.services import approvals
+
+    seen: list[str] = []
+
+    class Empty(BaseModel):
+        pass
+
+    async def run(db, user_id, approval_id, payload) -> dict:
+        seen.append(usage.current_agent())
+        return {}
+
+    monkeypatch.setitem(approvals.POLICY, "test.ping", AutonomyLevel.L2_ACT)
+    monkeypatch.setitem(approvals.PAYLOAD_MODELS, "test.ping", Empty)
+    monkeypatch.setitem(approvals.EXECUTORS, "test.ping", run)
+    await _admin(client, db_session_factory, email="owner@example.org")
+    async with db_session_factory() as db:
+        user = await db.scalar(select(User).where(User.email == "owner@example.org"))
+        a = await approvals.create_proposal(db, user.id, "email", ProposedAction(
+            action_type="test.ping", level=AutonomyLevel.L2_ACT, summary="ping"))
+        with usage.acting_as("assistant"):  # what the /approvals route sets
+            await approvals.approve(db, user.id, a.id, a.payload_hash)
+        assert usage.current_agent() == "system"
+    assert seen == ["email"]

@@ -43,16 +43,11 @@ class EmailChannel:
         msg["To"] = user.email
         msg["Subject"] = n.title
         msg.set_content(f"{n.body}\n\n— Personal AI Agent")
-        started = time.monotonic()
         try:
-            await send_email(msg)
+            await send_email(msg)  # usage is recorded by the mailer
         except (aiosmtplib.SMTPException, OSError) as exc:
             log.warning("email_send_failed", error=type(exc).__name__)
-            await usage.record("smtp", ok=False, operation=s.smtp_host,
-                               latency_ms=int((time.monotonic() - started) * 1000))
             return ChannelResult(False, f"email failed: {type(exc).__name__}", retry=True)
-        await usage.record("smtp", ok=True, operation=s.smtp_host,
-                           latency_ms=int((time.monotonic() - started) * 1000))
         return ChannelResult(True, "sent")
 
 
