@@ -8,7 +8,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
-from app.core import ratelimit
+from app.core import mailer, ratelimit
 from app.core.config import Settings
 from app.core.database import get_db
 from app.main import app
@@ -154,7 +154,7 @@ async def test_email_export(client: AsyncClient, monkeypatch) -> None:
     async def fake_send(msg, **_):  # noqa: ANN001, ANN003, ANN202
         sent.append(msg)
 
-    monkeypatch.setattr(account.aiosmtplib, "send", fake_send)
+    monkeypatch.setattr(mailer.aiosmtplib, "send", fake_send)
     t = await _register(client)
     res = await client.post("/api/v1/me/export/email", headers=_h(t))
     assert res.status_code == 202 and res.json()["sent_to"] == "sam@example.com"
@@ -209,3 +209,15 @@ async def test_delete_account_needs_confirmation_and_removes_everything(
     assert refresh.status_code == 401
     # The email is free again.
     await _register(client, "sam@example.com")
+
+
+def test_django_style_email_settings() -> None:
+    """EMAIL_* names (as in a Django .env) configure the same SMTP settings."""
+    s = Settings(_env_file=None, EMAIL_HOST="smtp.gmail.com", EMAIL_PORT="587",
+                 EMAIL_HOST_USER="me@example.com", EMAIL_HOST_PASSWORD="abcd efgh ijkl mnop",
+                 EMAIL_USE_TLS="True", EMAIL_USE_SSL="False", EMAIL_TIMEOUT="20",
+                 DEFAULT_FROM_EMAIL="me@example.com")
+    assert (s.smtp_host, s.smtp_port, s.smtp_username) == ("smtp.gmail.com", 587, "me@example.com")
+    assert s.smtp_password == "abcdefghijklmnop"
+    assert s.smtp_starttls and not s.smtp_ssl and s.smtp_timeout == 20
+    assert s.smtp_from == "Personal AI Agent <me@example.com>"

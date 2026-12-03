@@ -124,13 +124,33 @@ class Settings(BaseSettings):
         # Expo Go deep links (exp://…) are only accepted on a developer machine.
         return self.integration_return_prefixes + (["exp://"] if self.app_env == "local" else [])
 
-    # Notification Agent — email channel (local: Mailpit on 1025, inbox UI on 8025)
-    smtp_host: str = "127.0.0.1"
-    smtp_port: int = 1025
-    smtp_username: str = ""
-    smtp_password: str = ""
-    smtp_starttls: bool = False
-    smtp_from: str = "Personal AI Agent <no-reply@personal-ai-agent.local>"
+    # Notification Agent — email channel (local: Mailpit on 1025, inbox UI on 8025).
+    # Each also accepts the Django-style name (EMAIL_HOST, EMAIL_PORT, EMAIL_HOST_USER, ...).
+    smtp_host: str = Field("127.0.0.1", validation_alias=AliasChoices("SMTP_HOST", "EMAIL_HOST"))
+    smtp_port: int = Field(1025, validation_alias=AliasChoices("SMTP_PORT", "EMAIL_PORT"))
+    smtp_username: str = Field(
+        "", validation_alias=AliasChoices("SMTP_USERNAME", "EMAIL_HOST_USER"))
+    smtp_password: str = Field(
+        "", validation_alias=AliasChoices("SMTP_PASSWORD", "EMAIL_HOST_PASSWORD"))
+    smtp_starttls: bool = Field(
+        False, validation_alias=AliasChoices("SMTP_STARTTLS", "EMAIL_USE_TLS"))
+    smtp_ssl: bool = Field(False, validation_alias=AliasChoices("SMTP_SSL", "EMAIL_USE_SSL"))
+    smtp_timeout: float = Field(20, validation_alias=AliasChoices("SMTP_TIMEOUT", "EMAIL_TIMEOUT"))
+    smtp_from: str = Field("Personal AI Agent <no-reply@personal-ai-agent.local>",
+                           validation_alias=AliasChoices("SMTP_FROM", "DEFAULT_FROM_EMAIL"))
+
+    @field_validator("smtp_password", mode="after")
+    @classmethod
+    def _strip_app_password_spaces(cls, value: str) -> str:
+        # Gmail shows app passwords as four groups of four; the spaces aren't part of it.
+        return value.replace(" ", "")
+
+    @field_validator("smtp_from", mode="after")
+    @classmethod
+    def _sender_name(cls, value: str) -> str:
+        # A bare address gets the app's name, so mail shows "Personal AI Agent" as the sender.
+        value = value.strip()
+        return value if "<" in value or not value else f"Personal AI Agent <{value}>"
 
     # Notification Agent — push channel (Expo push service, delivers via FCM / APNs)
     expo_push_url: str = "https://exp.host/--/api/v2/push/send"

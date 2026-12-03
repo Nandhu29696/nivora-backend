@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.logging import log
+from app.core.mailer import send_email
 from app.models import Device, Notification, NotificationPreference, User
 from app.notifications import whatsapp
 
@@ -38,15 +39,7 @@ class EmailChannel:
         msg["Subject"] = n.title
         msg.set_content(f"{n.body}\n\n— Personal AI Agent")
         try:
-            await aiosmtplib.send(
-                msg,
-                hostname=s.smtp_host,
-                port=s.smtp_port,
-                username=s.smtp_username or None,
-                password=s.smtp_password or None,
-                start_tls=s.smtp_starttls,
-                timeout=10,
-            )
+            await send_email(msg)
         except (aiosmtplib.SMTPException, OSError) as exc:
             log.warning("email_send_failed", error=type(exc).__name__)
             return ChannelResult(False, f"email failed: {type(exc).__name__}", retry=True)

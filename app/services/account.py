@@ -15,12 +15,12 @@ from datetime import date, datetime, time
 from email.message import EmailMessage
 from typing import Any
 
-import aiosmtplib
 from sqlalchemy import Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.logging import log
+from app.core.mailer import send_email
 from app.integrations import connections
 from app.models import Base, Connection, User
 from app.models.base import utcnow
@@ -85,9 +85,7 @@ async def email_export(db: AsyncSession, user: User) -> None:
                     "other devices in Settings.\n\n— Personal AI Agent")
     msg.add_attachment(payload.encode(), maintype="application", subtype="json",
                        filename=f"personal-ai-agent-export-{utcnow():%Y-%m-%d}.json")
-    await aiosmtplib.send(msg, hostname=s.smtp_host, port=s.smtp_port,
-                          username=s.smtp_username or None, password=s.smtp_password or None,
-                          start_tls=s.smtp_starttls, timeout=20)
+    await send_email(msg)
 
 
 async def delete_account(db: AsyncSession, user: User) -> None:

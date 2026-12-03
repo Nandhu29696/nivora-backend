@@ -21,6 +21,12 @@ os.environ.setdefault("GOOGLE_WEB_CLIENT_ID", "test-client.apps.googleuserconten
 os.environ.setdefault("GOOGLE_WEB_CLIENT_SECRET", "test-client-secret")
 # 32 zero bytes, url-safe base64 — test-only key
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+# Tests never reach a real mail server, whatever .env says: a closed local port instead.
+for _name, _value in {"HOST": "127.0.0.1", "PORT": "1", "USERNAME": "", "PASSWORD": ""}.items():
+    os.environ[f"SMTP_{_name}"] = _value
+_EMAIL = {"HOST": "127.0.0.1", "PORT": "1", "HOST_USER": "", "HOST_PASSWORD": ""}
+for _name, _value in _EMAIL.items():
+    os.environ[f"EMAIL_{_name}"] = _value
 
 from app.core import ratelimit  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
