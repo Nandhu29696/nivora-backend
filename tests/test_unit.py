@@ -35,9 +35,9 @@ def test_refresh_tokens_are_random_and_hashed() -> None:
     assert len(hash_token(a)) == 64 and a not in hash_token(a)
 
 
-def test_exactly_six_agents_with_unique_names() -> None:
+def test_exactly_seven_agents_with_unique_names() -> None:
     names = [a.name for a in ALL_AGENTS]
-    assert names == ["task", "notification", "weather", "email", "news", "travel"]
+    assert names == ["task", "notification", "weather", "email", "news", "travel", "health"]
 
 
 def test_agents_never_exceed_their_autonomy() -> None:
@@ -45,6 +45,7 @@ def test_agents_never_exceed_their_autonomy() -> None:
     assert by_name["email"].max_autonomy == "L2"  # drafts only, sending is L3
     assert by_name["travel"].max_autonomy == "L2"  # adds tasks on approval; never L3
     assert by_name["weather"].max_autonomy == "L0"
+    assert by_name["health"].max_autonomy == "L1"  # reminders only; never changes a dose
 
 
 @pytest.mark.parametrize(
@@ -54,6 +55,7 @@ def test_agents_never_exceed_their_autonomy() -> None:
         ("Summarise my inbox and add a task for Sam's slides", ["task", "email"]),
         ("Plan a trip to Lisbon", ["travel"]),
         ("What's in the news today?", ["news"]),
+        ("How much water did I drink and did I take my pill?", ["health"]),
     ],
 )
 def test_supervisor_routing(text: str, expected: list[str]) -> None:

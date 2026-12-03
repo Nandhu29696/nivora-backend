@@ -98,7 +98,7 @@ async def test_agents_list_and_ask(client: AsyncClient) -> None:
     tokens = await _dev_login(client)
     agents = (await client.get("/api/v1/agents", headers=_auth(tokens))).json()
     assert [a["name"] for a in agents] == ["task", "notification", "weather", "email", "news",
-                                           "travel"]
+                                           "travel", "health"]
     ask = await client.post("/api/v1/agents/ask", headers=_auth(tokens),
                             json={"text": "Will it rain tomorrow?"})
     assert ask.json()["routed_to"] == ["weather"]

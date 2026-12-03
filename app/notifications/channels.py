@@ -136,7 +136,7 @@ class PushChannel:
 
 # Where a click on a browser notification opens the website.
 WEB_PATHS = {"task": "/tasks", "weather": "/weather", "email": "/email", "news": "/news",
-             "travel": "/travel", "brief": "/brief"}
+             "travel": "/travel", "brief": "/brief", "health": "/health"}
 
 
 class WhatsAppChannel:

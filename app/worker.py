@@ -24,6 +24,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.logging import configure_logging, log
 from app.email_agent.service import sync_due
+from app.health.service import health_due
 from app.models import JobExecution, JobRun, Notification, Reminder, WorkerHeartbeat
 from app.models.base import utcnow
 from app.news.service import digests_due, refresh_job
@@ -195,6 +196,7 @@ async def tick() -> dict[str, int]:
         "news_stories_updated": await _job("news_refresh", refresh_job),
         "news_digests": await _job("news_digest", digests_due),
         "travel_alerts": await _job("travel", check_trips),
+        "health_reminders": await _job("health", health_due),
         "rules_fired": await _job("rules", rules_due),
         "briefs_sent": await _job("brief", briefs_due),
         "notifications_processed": await _job("deliver", deliver_due_notifications),

@@ -16,6 +16,8 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
     "email": ("email", "inbox", "gmail", "reply", "mail"),
     "news": ("news", "headline", "digest", "article"),
     "travel": ("trip", "travel", "itinerary", "flight", "hotel", "holiday", "vacation"),
+    "health": ("health", "water", "drank", "sleep", "slept", "workout", "exercise", "medicine",
+               "pill", "doctor", "meal"),
 }
 
 

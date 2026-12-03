@@ -7,6 +7,7 @@ from app.api.v1 import (
     assistant,
     auth,
     email,
+    health,
     integrations,
     me,
     news,
@@ -28,5 +29,6 @@ router.include_router(weather.router)
 router.include_router(email.router)
 router.include_router(news.router)
 router.include_router(travel.router)
+router.include_router(health.router)
 router.include_router(assistant.router)
 router.include_router(admin.router)

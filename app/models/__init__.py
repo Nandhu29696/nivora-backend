@@ -1,4 +1,11 @@
 from app.models.base import Base
+from app.models.health import (
+    Appointment,
+    HealthLog,
+    HealthProfile,
+    Medication,
+    MedicationDose,
+)
 from app.models.integrations import Connection, OAuthState
 from app.models.phase2 import (
     EmailMessage,
@@ -40,6 +47,7 @@ from app.models.user import (
 
 __all__ = [
     "ActionExecution",
+    "Appointment",
     "AssistantSettings",
     "Approval",
     "AuditLog",
@@ -51,8 +59,12 @@ __all__ = [
     "EmailMessage",
     "EmailSyncState",
     "EmailThreadInsight",
+    "HealthLog",
+    "HealthProfile",
     "JobRun",
     "JobExecution",
+    "Medication",
+    "MedicationDose",
     "NewsDigest",
     "NewsPreference",
     "NewsStory",

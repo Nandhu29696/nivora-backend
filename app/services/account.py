@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.logging import log
 from app.core.mailer import send_email
+from app.health.secure import unseal
 from app.integrations import connections
 from app.models import Base, Connection, User
 from app.models.base import utcnow
@@ -54,6 +55,19 @@ def _user_tables() -> list[tuple[Table, str]]:
     return found
 
 
+def _row(row: Any, owner_id: uuid.UUID) -> dict[str, Any]:
+    """One exported row. Encrypted health text (`*_enc`) is decrypted for its owner."""
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if _is_secret(key):
+            continue
+        if key.endswith("_enc"):
+            out[key.removesuffix("_enc")] = unseal(value, owner_id)
+        else:
+            out[key] = _plain(value)
+    return out
+
+
 async def export_data(db: AsyncSession, user: User) -> dict[str, Any]:
     data: dict[str, Any] = {
         "exported_at": utcnow().isoformat(),
@@ -62,9 +76,7 @@ async def export_data(db: AsyncSession, user: User) -> dict[str, Any]:
     }
     for table, owner in _user_tables():
         rows = (await db.execute(select(table).where(table.c[owner] == user.id))).mappings()
-        data[table.name] = [
-            {k: _plain(v) for k, v in row.items() if not _is_secret(k)} for row in rows
-        ]
+        data[table.name] = [_row(row, user.id) for row in rows]
     data["note"] = ("Secrets such as password hashes, sign-in tokens and Google tokens are "
                     "not included. News stories are public and shared, so only your news "
                     "preferences and digests are listed.")

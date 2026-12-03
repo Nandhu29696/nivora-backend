@@ -96,7 +96,7 @@ class Overview(BaseModel):
     health: list[HealthItem]
 
 
-AGENTS = ("task", "notification", "weather", "email", "news", "travel")
+AGENTS = ("task", "notification", "weather", "email", "news", "travel", "health")
 
 
 class RoleChange(BaseModel):

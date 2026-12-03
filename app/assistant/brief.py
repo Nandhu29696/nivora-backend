@@ -1,4 +1,4 @@
-"""The morning brief: one message that combines all six agents.
+"""The morning brief: one message that combines all seven agents.
 
 Built from data the agents already have, with no model needed. Each section is
 independent: if one source fails (Google is down, no place saved), that section is left
@@ -17,9 +17,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import log
 from app.email_agent import service as email_service
+from app.health import service as health_service
+from app.health.secure import unseal
 from app.integrations import connections as integrations
 from app.integrations import open_meteo
-from app.models import Approval, AssistantSettings, DailyBrief, Profile, User
+from app.models import (
+    Appointment,
+    Approval,
+    AssistantSettings,
+    DailyBrief,
+    HealthProfile,
+    Medication,
+    MedicationDose,
+    Profile,
+    User,
+)
 from app.models.phase7 import BRIEF_SECTIONS
 from app.news import service as news_service
 from app.notifications.service import notify
@@ -158,6 +170,42 @@ async def _travel(db: AsyncSession, user_id: uuid.UUID, now: datetime,
     return Section("travel", "travel", "Travel", lines, f"{city} {when}")
 
 
+async def _health(db: AsyncSession, user_id: uuid.UUID, now: datetime,
+                  tz: ZoneInfo) -> Section | None:
+    """Only when the user turned the agent on and chose to see it in the brief."""
+    profile = await db.get(HealthProfile, user_id)
+    if profile is None or not profile.enabled or not profile.include_in_brief:
+        return None
+    start, end = day_bounds(now, tz)
+    lines: list[str] = []
+    doses = (await db.execute(
+        select(MedicationDose.scheduled_at, Medication.name_enc)
+        .join(Medication, Medication.id == MedicationDose.medication_id)
+        .where(MedicationDose.owner_user_id == user_id, MedicationDose.scheduled_at >= start,
+               MedicationDose.scheduled_at < end)
+        .order_by(MedicationDose.scheduled_at))).all()
+    if doses:
+        shown = ", ".join(f"{unseal(name, user_id) or 'medicine'} {_hhmm(at, tz)}"
+                          for at, name in doses[:4])
+        lines.append(f"{len(doses)} dose{'s' if len(doses) != 1 else ''} today: {shown}")
+    t = await health_service.totals(db, user_id, start, end)
+    if t.sleep_min is not None:
+        lines.append(f"Slept {int(t.sleep_min // 60)} h {int(t.sleep_min % 60)} m")
+    appt = await db.scalar(
+        select(Appointment).where(Appointment.owner_user_id == user_id,
+                                  Appointment.status == "upcoming",
+                                  Appointment.starts_at > now,
+                                  Appointment.starts_at <= now + timedelta(days=2))
+        .order_by(Appointment.starts_at).limit(1))
+    if appt:
+        title = unseal(appt.title_enc, user_id) or "Appointment"
+        lines.append(f"{title} {appt.starts_at.astimezone(tz):%a %H:%M}")
+    if not lines:
+        return None
+    highlight = f"{len(doses)} medicine dose{'s' if len(doses) != 1 else ''}" if doses else ""
+    return Section("health", "health", "Health", lines, highlight)
+
+
 async def _approvals(db: AsyncSession, user_id: uuid.UUID, now: datetime) -> Section | None:
     waiting = await db.scalar(select(func.count()).select_from(Approval).where(
         Approval.owner_user_id == user_id, Approval.status == "proposed",
@@ -192,6 +240,13 @@ async def build(db: AsyncSession, user_id: uuid.UUID, now: datetime) -> Brief:
             continue
         if section:
             sections.append(section)
+    try:
+        health = await _health(db, user_id, now, tz)
+    except Exception:  # noqa: BLE001 - same rule as the other sections
+        log.warning("brief_section_failed", section="health")
+        health = None
+    if health:
+        sections.append(health)
     approvals = await _approvals(db, user_id, now)
     if approvals:
         sections.insert(0, approvals)

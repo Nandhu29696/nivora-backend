@@ -1,6 +1,7 @@
-"""The six Personal AI Agent agents.
+"""The seven Personal AI Agent agents.
 
-Live: Task, Notification (1), Weather, Email (2), News + WhatsApp (3), Travel (4).
+Live: Task, Notification (1), Weather, Email (2), News + WhatsApp (3), Travel (4),
+Health (H1-H2).
 Agents only read and propose; anything that changes state outside a draft
 is returned as a ProposedAction for the approval engine.
 """
@@ -18,6 +19,7 @@ from app.agents.base import (
     ProposedAction,
 )
 from app.email_agent import service as email_service
+from app.health import service as health_service
 from app.integrations import connections as integrations
 from app.integrations import open_meteo
 from app.models import Notification, Task
@@ -213,6 +215,35 @@ class TravelAgent(BaseAgent):
                   "end_date": trip.end_date.isoformat()})
 
 
+class HealthAgent(BaseAgent):
+    name = "health"
+    title = "Health Agent"
+    description = ("Tracks water, meals, sleep and exercise, reminds you about medicines and "
+                   "appointments, and gives general wellness tips. Not medical advice.")
+    phase = 8
+    capabilities = ["log_wellness", "medicine_reminders", "appointment_reminders",
+                    "wellness_tips"]
+    required_permissions = ["health:read", "health:write"]
+    max_autonomy = AutonomyLevel.L1_DRAFT  # reminders only; never changes a dose
+
+    async def execute(self, request: AgentRequest, ctx: AgentContext) -> AgentResult:
+        profile = await health_service.get_profile(ctx.db, ctx.user_id)
+        if not profile.enabled:
+            return AgentResult(agent=self.name, status="ok",
+                               summary="The Health agent is off. Turn it on in Health.")
+        tz = await user_zone(ctx.db, ctx.user_id)
+        now = utcnow()
+        start, end = day_bounds(now, tz)
+        t = await health_service.totals(ctx.db, ctx.user_id, start, end)
+        parts = [f"Water {t.water_ml / 1000:.2g} of {profile.water_goal_ml / 1000:.2g} L",
+                 f"exercise {int(t.exercise_min)} of {profile.exercise_goal_min} min"]
+        if t.sleep_min is not None:
+            parts.append(f"slept {int(t.sleep_min // 60)} h {int(t.sleep_min % 60)} m")
+        return AgentResult(agent=self.name, status="ok", summary=" · ".join(parts),
+                           data={"water_ml": t.water_ml, "exercise_min": t.exercise_min,
+                                 "sleep_min": t.sleep_min})
+
+
 ALL_AGENTS: list[type[BaseAgent]] = [
-    TaskAgent, NotificationAgent, WeatherAgent, EmailAgent, NewsAgent, TravelAgent,
+    TaskAgent, NotificationAgent, WeatherAgent, EmailAgent, NewsAgent, TravelAgent, HealthAgent,
 ]

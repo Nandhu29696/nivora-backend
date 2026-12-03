@@ -36,7 +36,7 @@ async def test_overview_shape(client: AsyncClient, db_session_factory) -> None:
     assert body["users"] == 1 and body["admins"] == 1
     assert len(body["signins"]) == 14
     assert body["signins"][-1]["users"] == 1  # registering signs you in
-    assert {u["agent"] for u in body["agent_usage"]} == set(seed.AGENTS)
+    assert {u["agent"] for u in body["agent_usage"]} == set(seed.AGENTS) | {"health"}
     names = [h["name"] for h in body["health"]]
     assert names[:2] == ["API", "Database"] and "Worker" in names
     assert next(h for h in body["health"] if h["name"] == "WhatsApp")["state"] == "off"
