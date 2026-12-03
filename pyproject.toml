@@ -21,6 +21,7 @@ dependencies = [
     "argon2-cffi>=23.1",
     "feedparser>=6.0",
     "tzdata>=2024.2",
+    "pywebpush>=2",
 ]
 
 [dependency-groups]

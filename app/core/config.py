@@ -152,6 +152,12 @@ class Settings(BaseSettings):
         value = value.strip()
         return value if "<" in value or not value else f"Personal AI Agent <{value}>"
 
+    # Notification Agent — web push (browser notifications). Generate a key pair once per server;
+    # the public key goes to browsers, the private key signs each push. Empty = web push off.
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:push@personal-ai-agent.app"
+
     # Notification Agent — push channel (Expo push service, delivers via FCM / APNs)
     expo_push_url: str = "https://exp.host/--/api/v2/push/send"
     expo_access_token: str = ""

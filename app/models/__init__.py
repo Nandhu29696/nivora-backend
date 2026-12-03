@@ -26,6 +26,7 @@ from app.models.tasks import (
     NotificationPreference,
     Reminder,
     Task,
+    WebPushSubscription,
 )
 from app.models.user import (
     AuditLog,
@@ -70,5 +71,6 @@ __all__ = [
     "User",
     "UserRole",
     "WeatherAlertLog",
+    "WebPushSubscription",
     "WorkerHeartbeat",
 ]

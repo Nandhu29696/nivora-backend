@@ -101,6 +101,21 @@ class Device(Base):
     last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class WebPushSubscription(Base):
+    """A browser that can receive push notifications (Web Push API subscription)."""
+
+    __tablename__ = "web_push_subscriptions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_user_id: Mapped[uuid.UUID] = _owner()
+    endpoint: Mapped[str] = mapped_column(String(1000), unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class NotificationPreference(Base):
     __tablename__ = "notification_preferences"
 

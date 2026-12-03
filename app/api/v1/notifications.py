@@ -1,7 +1,8 @@
 import hmac
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +11,13 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.ratelimit import rate_limit
 from app.core.security import hash_token
-from app.models import AuditLog, Device, Notification, NotificationPreference
+from app.models import (
+    AuditLog,
+    Device,
+    Notification,
+    NotificationPreference,
+    WebPushSubscription,
+)
 from app.models.base import utcnow
 from app.notifications import whatsapp
 from app.notifications.service import deliver, get_preferences, notify
@@ -191,4 +198,71 @@ async def unregister_device(
 ) -> None:
     await db.execute(delete(Device).where(Device.owner_user_id == current.user.id,
                                           Device.expo_push_token == body.expo_push_token))
+    await db.commit()
+
+
+# ---------- Web push (browser notifications) ----------
+
+class WebPushKeys(BaseModel):
+    p256dh: str = Field(min_length=20, max_length=200)
+    auth: str = Field(min_length=8, max_length=100)
+
+
+class WebPushSubscribe(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000, pattern=r"^https://")
+    keys: WebPushKeys
+
+
+class WebPushUnsubscribe(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000)
+
+
+class WebPushConfig(BaseModel):
+    enabled: bool
+    public_key: str | None
+
+
+@router.get("/notifications/webpush/key", response_model=WebPushConfig)
+async def web_push_key(_: CurrentUser = Depends(get_current_user)) -> WebPushConfig:
+    """The server's public key, which the browser needs to subscribe."""
+    s = get_settings()
+    on = bool(s.vapid_public_key and s.vapid_private_key)
+    return WebPushConfig(enabled=on, public_key=s.vapid_public_key if on else None)
+
+
+@router.post("/notifications/webpush/subscribe", status_code=status.HTTP_204_NO_CONTENT)
+async def web_push_subscribe(
+    body: WebPushSubscribe,
+    request: Request,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    s = get_settings()
+    if not (s.vapid_public_key and s.vapid_private_key):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Browser notifications aren't set up on this server")
+    agent = (request.headers.get("user-agent") or "")[:300] or None
+    sub = await db.scalar(select(WebPushSubscription)
+                          .where(WebPushSubscription.endpoint == body.endpoint))
+    if sub is None:
+        db.add(WebPushSubscription(owner_user_id=current.user.id, endpoint=body.endpoint,
+                                   p256dh=body.keys.p256dh, auth=body.keys.auth,
+                                   user_agent=agent))
+    else:
+        # Same browser, possibly a different account now: it belongs to whoever signed in.
+        sub.owner_user_id = current.user.id
+        sub.p256dh, sub.auth, sub.user_agent = body.keys.p256dh, body.keys.auth, agent
+        sub.last_seen_at = utcnow()
+    await db.commit()
+
+
+@router.post("/notifications/webpush/unsubscribe", status_code=status.HTTP_204_NO_CONTENT)
+async def web_push_unsubscribe(
+    body: WebPushUnsubscribe,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await db.execute(delete(WebPushSubscription).where(
+        WebPushSubscription.owner_user_id == current.user.id,
+        WebPushSubscription.endpoint == body.endpoint))
     await db.commit()

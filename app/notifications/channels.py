@@ -1,19 +1,22 @@
 """Delivery channels. Each returns a result instead of raising, so one failing channel
 doesn't block the others."""
 
+import asyncio
+import json
 from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import Protocol
 
 import aiosmtplib
 import httpx
-from sqlalchemy import delete
+from pywebpush import WebPushException, webpush
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.logging import log
 from app.core.mailer import send_email
-from app.models import Device, Notification, NotificationPreference, User
+from app.models import Device, Notification, NotificationPreference, User, WebPushSubscription
 from app.notifications import whatsapp
 
 
@@ -47,12 +50,28 @@ class EmailChannel:
 
 
 class PushChannel:
-    """Expo push service, which delivers through FCM (Android) and APNs (iOS)."""
+    """Phones through the Expo push service (FCM on Android, APNs on iOS), and browsers through
+    Web Push (the website's notifications, even with its tab closed)."""
 
     async def send(self, db: AsyncSession, user: User, n: Notification,
                    devices: list[Device]) -> ChannelResult:
-        if not devices:
-            return ChannelResult(False, "no phone registered for push")
+        subs = list((await db.scalars(select(WebPushSubscription)
+                                      .where(WebPushSubscription.owner_user_id == user.id))).all())
+        if not devices and not subs:
+            return ChannelResult(False, "no phone or browser registered for push")
+        sent, retry = 0, False
+        if devices:
+            ok, again = await self._expo(db, n, devices)
+            sent, retry = sent + ok, retry or again
+        if subs:
+            ok, again = await self._web(db, n, subs)
+            sent, retry = sent + ok, retry or again
+        if sent:
+            return ChannelResult(True, f"sent to {sent} device(s)")
+        return ChannelResult(False, "push rejected by every device", retry=retry)
+
+    async def _expo(self, db: AsyncSession, n: Notification,
+                    devices: list[Device]) -> tuple[int, bool]:
         s = get_settings()
         messages = [
             {"to": d.expo_push_token, "title": n.title, "body": n.body, "sound": "default",
@@ -68,7 +87,8 @@ class PushChannel:
             res.raise_for_status()
             tickets = res.json().get("data", [])
         except (httpx.HTTPError, ValueError) as exc:
-            return ChannelResult(False, f"push failed: {type(exc).__name__}", retry=True)
+            log.warning("push_send_failed", error=type(exc).__name__)
+            return 0, True
 
         ok = 0
         for device, ticket in zip(devices, tickets, strict=False):
@@ -77,9 +97,46 @@ class PushChannel:
             elif (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
                 # The app was uninstalled or the token rotated: stop sending to it.
                 await db.execute(delete(Device).where(Device.id == device.id))
-        if ok:
-            return ChannelResult(True, f"sent to {ok} device(s)")
-        return ChannelResult(False, "push rejected by every device")
+        return ok, False
+
+    async def _web(self, db: AsyncSession, n: Notification,
+                   subs: list[WebPushSubscription]) -> tuple[int, bool]:
+        s = get_settings()
+        if not (s.vapid_public_key and s.vapid_private_key):
+            return 0, False
+        payload = json.dumps({
+            "title": n.title, "body": n.body, "tag": str(n.id),
+            "url": WEB_PATHS.get(n.source_agent, "/alerts"),
+        })
+        ok, retry = 0, False
+        for sub in subs:
+            info = {"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}
+            try:
+                # pywebpush is synchronous; keep the event loop free while it talks to the
+                # browser's push service.
+                await asyncio.to_thread(
+                    webpush, subscription_info=info, data=payload, ttl=12 * 3600,
+                    vapid_private_key=s.vapid_private_key,
+                    vapid_claims={"sub": s.vapid_subject}, timeout=10)
+                ok += 1
+            except WebPushException as exc:
+                code = getattr(exc.response, "status_code", None)
+                if code in (404, 410):
+                    # The browser unsubscribed or the subscription expired.
+                    await db.execute(delete(WebPushSubscription)
+                                     .where(WebPushSubscription.id == sub.id))
+                else:
+                    log.warning("web_push_failed", status=code)
+                    retry = True
+            except Exception as exc:  # noqa: BLE001 - network errors from requests
+                log.warning("web_push_failed", error=type(exc).__name__)
+                retry = True
+        return ok, retry
+
+
+# Where a click on a browser notification opens the website.
+WEB_PATHS = {"task": "/tasks", "weather": "/weather", "email": "/email", "news": "/news",
+             "travel": "/travel", "brief": "/brief"}
 
 
 class WhatsAppChannel:
