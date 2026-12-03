@@ -1,17 +1,25 @@
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import AwareDatetime
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.specialists import TaskAgent
 from app.api.deps import CurrentUser, get_current_user
 from app.core.database import get_db
+from app.core.logging import log
+from app.integrations import calendar_sync
 from app.integrations import connections as integrations
+from app.models import Task
 from app.models.base import utcnow
 from app.schemas.phase1 import (
     AgendaOut,
     ApprovalOut,
     CalendarEventOut,
+    CalendarOut,
+    CalendarSettingsIn,
     ReminderOut,
     RemindRequest,
     TaskCreate,
@@ -27,6 +35,15 @@ router = APIRouter(tags=["tasks"])
 _task_agent = TaskAgent()
 
 
+async def _fresh_calendar(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Bring in new calendar events before showing tasks. Google trouble never blocks the list."""
+    try:
+        await calendar_sync.sync_if_stale(db, user_id)
+    except Exception:  # noqa: BLE001
+        log.exception("calendar_sync_on_read_failed")
+        await db.rollback()
+
+
 async def _task_or_404(db: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID):  # type: ignore[no-untyped-def]
     task = await task_service.get_task(db, user_id, task_id)
     if task is None:
@@ -40,6 +57,7 @@ async def list_tasks(
     current: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[TaskOut]:
+    await _fresh_calendar(db, current.user.id)
     tasks = await task_service.list_tasks(db, current.user.id, view)
     return [TaskOut.model_validate(t) for t in tasks]
 
@@ -136,6 +154,7 @@ async def agenda(
 
     Events are read live from Google and not stored. If Google fails, the rest still loads.
     """
+    await _fresh_calendar(db, current.user.id)
     tz = await user_zone(db, current.user.id)
     now = utcnow()
     overdue = await task_service.list_tasks(db, current.user.id, "overdue")
@@ -152,3 +171,64 @@ async def agenda(
         calendar_status=calendar_status,
         events=[CalendarEventOut(**vars(e)) for e in events],
     )
+
+
+# ---------- calendar ----------
+
+@router.get("/calendar", response_model=CalendarOut)
+async def calendar(
+    start: AwareDatetime,
+    end: AwareDatetime,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CalendarOut:
+    """Events (read live from Google) and your own dated tasks between start and end, for the
+    calendar view. At most 62 days at a time."""
+    if end <= start or end - start > timedelta(days=62):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Pick a range up to 62 days")
+    uid = current.user.id
+    tz = await user_zone(db, uid)
+    status_, events = await integrations.todays_events(db, uid, start, end)
+    conn = await integrations.get_connection(db, uid, "calendar")
+    q = select(Task).where(Task.owner_user_id == uid, Task.due_at >= start, Task.due_at < end)
+    if status_ == "connected":
+        q = q.where(Task.external_source.is_(None))  # the live events already show these
+    tasks = (await db.scalars(q.order_by(Task.due_at))).all()
+    return CalendarOut(
+        status=status_, timezone=str(tz),
+        sync_to_tasks=conn.sync_to_tasks if conn else True,
+        synced_at=conn.synced_at if conn else None,
+        events=[CalendarEventOut(**vars(e)) for e in events],
+        tasks=[TaskOut.model_validate(t) for t in tasks],
+    )
+
+
+@router.post("/calendar/sync", response_model=CalendarOut)
+async def calendar_sync_now(
+    current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+) -> CalendarOut:
+    """Copy calendar events into tasks now, then return this month's calendar."""
+    await calendar_sync.sync_user(db, current.user.id)
+    now = utcnow()
+    return await calendar(now - timedelta(days=1), now + timedelta(days=30), current, db)
+
+
+@router.put("/calendar/settings", response_model=CalendarOut)
+async def calendar_settings(
+    body: CalendarSettingsIn,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CalendarOut:
+    """Turn copying events into tasks on or off. Off removes the open copies."""
+    conn = await integrations.get_connection(db, current.user.id, "calendar")
+    if conn is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Google Calendar is not connected")
+    conn.sync_to_tasks = body.sync_to_tasks
+    conn.synced_at = None
+    if not body.sync_to_tasks:
+        await calendar_sync.remove_open_copies(db, current.user.id)
+    await db.commit()
+    if body.sync_to_tasks:
+        await calendar_sync.sync_user(db, current.user.id)
+    now = utcnow()
+    return await calendar(now - timedelta(days=1), now + timedelta(days=30), current, db)

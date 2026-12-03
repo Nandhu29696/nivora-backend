@@ -88,7 +88,9 @@ def _hhmm(dt: datetime, tz: ZoneInfo) -> str:
 
 async def _tasks(db: AsyncSession, user_id: uuid.UUID, now: datetime, tz: ZoneInfo) -> Section:
     counts = await task_service.summary(db, user_id)
-    today = [t for t in await task_service.list_tasks(db, user_id, "today") if t.status == "open"]
+    # Calendar copies are listed as events below, not again as tasks.
+    today = [t for t in await task_service.list_tasks(db, user_id, "today")
+             if t.status == "open" and t.external_source is None]
     start, end = day_bounds(now, tz)
     try:
         status, events = await integrations.todays_events(db, user_id, start, end)

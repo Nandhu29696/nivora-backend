@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, ForeignKey, String, Text, UniqueConstraint, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,6 +31,9 @@ class Connection(Base):
     connected_at: Mapped[datetime] = mapped_column(default=utcnow)
     last_used_at: Mapped[datetime | None]
     last_error: Mapped[str | None] = mapped_column(String(300))
+    # Calendar only: copy events into tasks, and when that last ran.
+    sync_to_tasks: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    synced_at: Mapped[datetime | None]
 
 
 class OAuthState(Base):

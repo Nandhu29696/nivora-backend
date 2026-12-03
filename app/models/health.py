@@ -63,6 +63,8 @@ class HealthProfile(Base):
     last_report_week: Mapped[str | None] = mapped_column(String(10))  # "2026-W14"
     sync_source: Mapped[str | None] = mapped_column(String(24))  # health_connect | healthkit
     last_synced_at: Mapped[datetime | None]
+    # Watches and apps the synced data came from: {name: {"last_seen": iso, "kinds": [...]}}.
+    sync_origins: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 

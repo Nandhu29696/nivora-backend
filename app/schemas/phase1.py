@@ -35,6 +35,10 @@ class TaskOut(BaseModel):
     source_agent: str
     completed_at: datetime | None
     created_at: datetime
+    # Tasks copied from Google Calendar: where it is and when it ends.
+    external_source: str | None = None
+    ends_at: datetime | None = None
+    location: str | None = None
 
 
 class TaskSummary(BaseModel):
@@ -97,6 +101,21 @@ class CalendarEventOut(BaseModel):
     end: str
     all_day: bool
     location: str | None
+
+
+class CalendarOut(BaseModel):
+    # not_configured | not_connected | connected | needs_reauth | error
+    status: str
+    sync_to_tasks: bool
+    synced_at: datetime | None
+    timezone: str
+    events: list[CalendarEventOut]
+    # Your dated tasks in the range. Calendar copies are left out while the live events load.
+    tasks: list[TaskOut]
+
+
+class CalendarSettingsIn(BaseModel):
+    sync_to_tasks: bool
 
 
 class AgendaOut(BaseModel):

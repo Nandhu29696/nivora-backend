@@ -180,3 +180,32 @@ async def test_phone_sync_is_idempotent(client: AsyncClient, db_session_factory)
         assert (await db.scalars(select(HealthLog).where(
             HealthLog.owner_user_id == user.id))).all() == []
         assert (await db.get(HealthProfile, user.id)).last_synced_at is None
+
+
+async def test_watch_heart_rate_oxygen_and_devices(client: AsyncClient) -> None:
+    h = await _enabled(client)
+    now = datetime.now(UTC)
+    items = [
+        {"kind": "heart_rate", "external_id": "hr:today", "end": now.isoformat(), "amount": 72,
+         "min": 51, "max": 140, "resting": 58, "origin": "Galaxy Watch"},
+        {"kind": "oxygen", "external_id": "spo2:today", "end": now.isoformat(), "amount": 97,
+         "origin": "Galaxy Watch"},
+        {"kind": "steps", "external_id": "steps:today", "end": now.isoformat(), "amount": 4000,
+         "origin": "Samsung Health"},
+        {"kind": "heart_rate", "external_id": "hr:bad", "end": now.isoformat(), "amount": 400},
+        {"kind": "oxygen", "external_id": "spo2:bad", "end": now.isoformat(), "amount": 20},
+    ]
+    res = await client.post("/api/v1/health/sync", headers=h,
+                            json={"source": "health_connect", "items": items})
+    assert res.status_code == 200, res.text
+    assert res.json()["saved"] == 3  # out-of-range readings are dropped
+
+    today = (await client.get("/api/v1/health/today", headers=h)).json()
+    hr = today["vitals"]["heart_rate"]
+    assert (hr["avg"], hr["min"], hr["max"], hr["resting"]) == (72, 51, 140, 58)
+    assert today["vitals"]["oxygen"] == 97 and len(today["vitals"]["heart_week"]) == 1
+    devices = {d["name"]: d["kinds"] for d in today["goals"]["devices"]}
+    assert devices == {"Galaxy Watch": ["heart_rate", "oxygen"], "Samsung Health": ["steps"]}
+
+    profile = (await client.delete("/api/v1/health/sync", headers=h)).json()
+    assert profile["devices"] == []

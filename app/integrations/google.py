@@ -198,41 +198,45 @@ class CalendarEvent:
 
 
 async def list_events(
-    access_token: str, time_min: datetime, time_max: datetime
+    access_token: str, time_min: datetime, time_max: datetime, max_pages: int = 4
 ) -> list[CalendarEvent]:
+    """Events in the window, oldest first. Repeating events come as single occurrences."""
     params = {
         "timeMin": time_min.isoformat(),
         "timeMax": time_max.isoformat(),
         "singleEvents": "true",
         "orderBy": "startTime",
-        "maxResults": "50",
-        "fields": "items(id,summary,start,end,location,status)",
+        "maxResults": "250",
+        "fields": "nextPageToken,items(id,summary,start,end,location,status)",
     }
+    events: list[CalendarEvent] = []
     async with _client() as client:
-        res = await client.get(CALENDAR_EVENTS_URL, params=params,
-                               headers={"Authorization": f"Bearer {access_token}"})
-    if res.status_code == 401:
-        raise GoogleError("Calendar access token rejected", stale_token=True)
-    if res.status_code == 403:
-        if api_disabled(res):
-            raise GoogleError(
-                "Google Calendar API is disabled in Google Cloud. Enable the Google Calendar API."
-            )
-        raise GoogleError("Calendar permission missing", reauth=True)
-    if res.status_code != 200:
-        raise GoogleError(f"Calendar request failed ({res.status_code})")
-    events = []
-    for item in res.json().get("items", []):
-        if item.get("status") == "cancelled":
-            continue
-        start, end = item.get("start", {}), item.get("end", {})
-        all_day = "date" in start and "dateTime" not in start
-        events.append(CalendarEvent(
-            id=item["id"],
-            title=item.get("summary") or "(No title)",
-            start=start.get("dateTime") or start.get("date", ""),
-            end=end.get("dateTime") or end.get("date", ""),
-            all_day=all_day,
-            location=item.get("location"),
-        ))
+        for _ in range(max_pages):
+            res = await client.get(CALENDAR_EVENTS_URL, params=params,
+                                   headers={"Authorization": f"Bearer {access_token}"})
+            if res.status_code == 401:
+                raise GoogleError("Calendar access token rejected", stale_token=True)
+            if res.status_code == 403:
+                if api_disabled(res):
+                    raise GoogleError("Google Calendar API is disabled in Google Cloud. "
+                                      "Enable the Google Calendar API.")
+                raise GoogleError("Calendar permission missing", reauth=True)
+            if res.status_code != 200:
+                raise GoogleError(f"Calendar request failed ({res.status_code})")
+            body = res.json()
+            for item in body.get("items", []):
+                if item.get("status") == "cancelled":
+                    continue
+                start, end = item.get("start", {}), item.get("end", {})
+                events.append(CalendarEvent(
+                    id=item["id"],
+                    title=item.get("summary") or "(No title)",
+                    start=start.get("dateTime") or start.get("date", ""),
+                    end=end.get("dateTime") or end.get("date", ""),
+                    all_day="date" in start and "dateTime" not in start,
+                    location=item.get("location"),
+                ))
+            if not body.get("nextPageToken"):
+                break
+            params["pageToken"] = body["nextPageToken"]
     return events

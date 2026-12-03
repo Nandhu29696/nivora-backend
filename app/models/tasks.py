@@ -2,7 +2,17 @@ import uuid
 from datetime import datetime, time
 from typing import Any
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, Time, text
+from sqlalchemy import (
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,7 +30,12 @@ def _owner() -> Any:
 
 class Task(Base):
     __tablename__ = "tasks"
-    __table_args__ = (Index("ix_tasks_owner_status_due", "owner_user_id", "status", "due_at"),)
+    __table_args__ = (
+        Index("ix_tasks_owner_status_due", "owner_user_id", "status", "due_at"),
+        # A calendar event becomes one task, however often it is synced.
+        UniqueConstraint("owner_user_id", "external_source", "external_id",
+                         name="uq_tasks_external"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_user_id: Mapped[uuid.UUID] = _owner()
@@ -30,6 +45,11 @@ class Task(Base):
     priority: Mapped[str] = mapped_column(String(10), default="normal")  # high | normal | low
     status: Mapped[str] = mapped_column(String(10), default="open")  # open | done
     source_agent: Mapped[str] = mapped_column(String(32), default="user")
+    # Set for tasks copied from an outside calendar: "google_calendar" and the event id.
+    external_source: Mapped[str | None] = mapped_column(String(24))
+    external_id: Mapped[str | None] = mapped_column(String(200))
+    ends_at: Mapped[datetime | None]
+    location: Mapped[str | None] = mapped_column(String(300))
     completed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)

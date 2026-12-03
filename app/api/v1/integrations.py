@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_current_user
 from app.core.database import get_db
+from app.integrations import calendar_sync
 from app.integrations import connections as svc
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -98,3 +99,6 @@ async def disconnect(
 ) -> None:
     if not await svc.disconnect(db, current.user.id, service):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not connected")
+    if service == "calendar":
+        await calendar_sync.remove_open_copies(db, current.user.id)
+        await db.commit()

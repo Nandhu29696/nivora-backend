@@ -45,6 +45,13 @@ def _check_days(v: list[int]) -> list[int]:
 
 # ---- schemas ----------------------------------------------------------------------------
 
+class DeviceOut(BaseModel):
+    """A watch, ring, scale or app whose data reached Personal AI Agent through the phone."""
+    name: str
+    last_seen: datetime
+    kinds: list[str]
+
+
 class ProfileOut(BaseModel):
     enabled: bool
     consented_at: datetime | None
@@ -56,6 +63,22 @@ class ProfileOut(BaseModel):
     steps_goal: int
     sync_source: str | None
     last_synced_at: datetime | None
+    devices: list[DeviceOut] = []
+
+
+class HeartRateOut(BaseModel):
+    day: date
+    avg: float
+    min: float | None
+    max: float | None
+    resting: float | None
+
+
+class VitalsOut(BaseModel):
+    heart_rate: HeartRateOut | None
+    oxygen: float | None  # average blood oxygen (SpO2) %, latest day
+    oxygen_day: date | None
+    heart_week: list[HeartRateOut]
 
 
 class ProfileUpdate(BaseModel):
@@ -236,6 +259,7 @@ class TodayOut(BaseModel):
     disclaimer: str
     appointments: list[AppointmentOut]
     refills: list[str]
+    vitals: VitalsOut
 
 
 # ---- helpers ----------------------------------------------------------------------------
@@ -246,7 +270,10 @@ def _profile_out(p: HealthProfile) -> ProfileOut:
                       exercise_goal_min=p.exercise_goal_min,
                       include_in_brief=p.include_in_brief, ai_tips=p.ai_tips,
                       steps_goal=p.steps_goal, sync_source=p.sync_source,
-                      last_synced_at=p.last_synced_at)
+                      last_synced_at=p.last_synced_at,
+                      devices=sorted((DeviceOut(name=n, last_seen=v["last_seen"], kinds=v["kinds"])
+                                      for n, v in (p.sync_origins or {}).items()),
+                                     key=lambda d: d.last_seen, reverse=True))
 
 
 async def _enabled(db: AsyncSession, user_id: uuid.UUID) -> HealthProfile:
@@ -398,9 +425,26 @@ async def today(current: CurrentUser = Depends(get_current_user),
         tips=await smart.tips_for_today(db, profile, totals, last_week, now.astimezone(tz),
                                         start, end, now),
         disclaimer=NOT_MEDICAL_ADVICE, appointments=[_appt_out(a) for a in appts],
-        refills=[unseal(m.name_enc, uid) or "" for m in meds if _needs_refill(m)])
+        refills=[unseal(m.name_enc, uid) or "" for m in meds if _needs_refill(m)],
+        vitals=await _vitals(db, uid, now, tz))
     await db.commit()
     return out
+
+
+async def _vitals(db: AsyncSession, uid: uuid.UUID, now: datetime, tz) -> VitalsOut:  # type: ignore[no-untyped-def]
+    """Heart rate and blood oxygen from a watch, as daily figures. Shown as numbers only."""
+    rows = (await db.scalars(select(HealthLog).where(
+        HealthLog.owner_user_id == uid, HealthLog.kind.in_(("heart_rate", "oxygen")),
+        HealthLog.logged_at >= now - timedelta(days=8)).order_by(HealthLog.logged_at))).all()
+    hearts = [HeartRateOut(day=r.logged_at.astimezone(tz).date(), avg=r.amount or 0,
+                           min=(r.data or {}).get("min"), max=(r.data or {}).get("max"),
+                           resting=(r.data or {}).get("resting"))
+              for r in rows if r.kind == "heart_rate"]
+    oxygen = [r for r in rows if r.kind == "oxygen"]
+    return VitalsOut(heart_rate=hearts[-1] if hearts else None,
+                     oxygen=oxygen[-1].amount if oxygen else None,
+                     oxygen_day=oxygen[-1].logged_at.astimezone(tz).date() if oxygen else None,
+                     heart_week=hearts[-7:])
 
 
 @router.get("/week")
@@ -708,12 +752,19 @@ async def report(weeks_back: int = Query(default=0, ge=0, le=12),
 # ---- phone sync (Health Connect / HealthKit) --------------------------------------------
 
 class SyncItem(BaseModel):
-    kind: Literal["water", "sleep", "exercise", "weight", "steps"]
+    kind: Literal["water", "sleep", "exercise", "weight", "steps", "heart_rate", "oxygen"]
     external_id: str = Field(min_length=1, max_length=160)
     start: AwareDatetime | None = None
     end: AwareDatetime
+    # heart_rate: the day's average bpm; oxygen: the day's average SpO2 %.
     amount: float = Field(ge=0, le=200_000)
     title: str | None = Field(default=None, max_length=80)
+    # heart_rate only: the day's lowest, highest and resting bpm.
+    min: float | None = Field(default=None, ge=0, le=300)
+    max: float | None = Field(default=None, ge=0, le=300)
+    resting: float | None = Field(default=None, ge=0, le=300)
+    # The watch or app that recorded it, e.g. "Galaxy Watch" or "Fitbit".
+    origin: str | None = Field(default=None, max_length=80)
 
 
 class SyncIn(BaseModel):
@@ -736,6 +787,7 @@ async def sync(body: SyncIn, current: CurrentUser = Depends(get_current_user),
     profile = await _enabled(db, uid)
     now = utcnow()
     rows = []
+    origins: dict[str, set[str]] = {}
     for item in body.items:
         if item.end > now + timedelta(minutes=5) or item.end < now - timedelta(days=31):
             continue
@@ -744,11 +796,23 @@ async def sync(body: SyncIn, current: CurrentUser = Depends(get_current_user),
                 continue
         if item.kind == "weight" and not 20 <= item.amount <= 400:
             continue
+        if item.kind == "heart_rate" and not 25 <= item.amount <= 250:
+            continue
+        if item.kind == "oxygen" and not 50 <= item.amount <= 100:
+            continue
+        if item.origin:
+            seen = origins.setdefault(item.origin.strip()[:80], set())
+            seen.add(item.kind)
+        if item.kind == "heart_rate":
+            data: dict[str, Any] = {k: v for k, v in (("min", item.min), ("max", item.max),
+                                                      ("resting", item.resting)) if v}
+        else:
+            data = {"start": item.start.isoformat()} if item.start else {}
         rows.append({
             "owner_user_id": uid, "kind": item.kind, "logged_at": item.end,
             "amount": round(item.amount, 1), "meal_slot": None,
             "note_enc": seal(item.title, uid) if item.title else None,
-            "data": {"start": item.start.isoformat()} if item.start else {},
+            "data": data,
             "source": body.source, "external_id": item.external_id, "created_at": now,
         })
     for i in range(0, len(rows), 500):
@@ -759,6 +823,12 @@ async def sync(body: SyncIn, current: CurrentUser = Depends(get_current_user),
                   "data": stmt.excluded.data, "note_enc": stmt.excluded.note_enc}))
     profile.sync_source = body.source
     profile.last_synced_at = now
+    if origins:
+        known = dict(profile.sync_origins or {})
+        for name, kinds in origins.items():
+            before = set(known.get(name, {}).get("kinds", []))
+            known[name] = {"last_seen": now.isoformat(), "kinds": sorted(before | kinds)}
+        profile.sync_origins = known  # a new dict, so the JSON column is saved
     await db.commit()
     return SyncOut(received=len(body.items), saved=len(rows), last_synced_at=now)
 
@@ -774,5 +844,6 @@ async def stop_sync(remove_data: bool = False, current: CurrentUser = Depends(ge
                                                  HealthLog.source != "manual"))
     profile.sync_source = None
     profile.last_synced_at = None
+    profile.sync_origins = None
     await db.commit()
     return _profile_out(profile)

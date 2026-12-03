@@ -1,0 +1,128 @@
+"""Google Calendar events copied into tasks.
+
+Each event from yesterday to 30 days ahead becomes one task (matched by the event id), so
+meetings and activities show up next to everything else on the task list. A changed event
+updates its task; a cancelled or deleted event removes its task while it is still open; an
+event that has ended is marked done. Turning the copy off, or disconnecting the calendar,
+removes the open copies. Only the title, times and place are kept.
+"""
+
+import uuid
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.logging import log
+from app.integrations import google
+from app.integrations.connections import CalendarStatus, get_connection, todays_events
+from app.models import Connection, Task
+from app.models.base import utcnow
+from app.services.timeutil import user_zone
+
+SOURCE = "google_calendar"
+SYNC_EVERY = timedelta(minutes=15)
+PAST = timedelta(days=1)
+AHEAD = timedelta(days=30)
+
+
+def _times(ev: google.CalendarEvent, tz: ZoneInfo) -> tuple[datetime, datetime | None]:
+    """When the task is due, and when it ends. All-day events are due at the end of their
+    first day (local time), so they read as "today" rather than overdue from midnight."""
+    if ev.all_day:
+        day = date.fromisoformat(ev.start[:10])
+        return datetime.combine(day, time(23, 59), tz), None
+    return datetime.fromisoformat(ev.start), datetime.fromisoformat(ev.end) if ev.end else None
+
+
+async def sync_user(db: AsyncSession, user_id: uuid.UUID, now: datetime | None = None
+                    ) -> tuple[CalendarStatus, int]:
+    """Copy one user's events into tasks. Returns the calendar status and tasks changed."""
+    now = now or utcnow()
+    conn = await get_connection(db, user_id, "calendar")
+    if conn is None or not conn.sync_to_tasks:
+        return ("not_connected" if conn is None else "connected"), 0
+    start, end = now - PAST, now + AHEAD
+    status, events = await todays_events(db, user_id, start, end)
+    if status != "connected":
+        return status, 0  # never delete anything when the calendar couldn't be read
+    tz = await user_zone(db, user_id)
+
+    existing = {t.external_id: t for t in (await db.scalars(select(Task).where(
+        Task.owner_user_id == user_id, Task.external_source == SOURCE))).all()}
+    changed = 0
+    seen: set[str] = set()
+    for ev in events:
+        if not ev.start:
+            continue
+        due, ends = _times(ev, tz)
+        title = ev.title[:300]
+        place = ev.location[:300] if ev.location else None
+        seen.add(ev.id)
+        task = existing.get(ev.id)
+        if task is None:
+            task = Task(owner_user_id=user_id, title=title, due_at=due, ends_at=ends,
+                        location=place, priority="normal", status="open",
+                        source_agent="calendar", external_source=SOURCE, external_id=ev.id,
+                        notes="All day" if ev.all_day else None)
+            db.add(task)
+            existing[ev.id] = task
+            changed += 1
+        elif (task.title, task.due_at, task.ends_at, task.location) != (title, due, ends, place):
+            task.title, task.due_at, task.ends_at, task.location = title, due, ends, place
+            changed += 1
+        # A meeting that is over needs no ticking off.
+        over = (ends or due) <= now
+        if over and task.status == "open":
+            task.status, task.completed_at = "done", ends or due
+            changed += 1
+
+    # Open copies of events that are gone from the calendar (cancelled, deleted, moved out).
+    for ext_id, task in existing.items():
+        if ext_id in seen or task.status != "open" or task.due_at is None:
+            continue
+        if start <= task.due_at <= end:
+            await db.delete(task)
+            changed += 1
+
+    conn.synced_at = now
+    await db.commit()
+    if changed:
+        log.info("calendar_tasks_synced", changed=changed)
+    return status, changed
+
+
+async def sync_if_stale(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Sync on read when the worker hasn't lately, so new events appear without waiting."""
+    conn = await get_connection(db, user_id, "calendar")
+    if conn is None or not conn.sync_to_tasks or conn.status != "active":
+        return
+    if conn.synced_at is None or conn.synced_at < utcnow() - timedelta(minutes=5):
+        await sync_user(db, user_id)
+
+
+async def sync_due(db: AsyncSession, now: datetime) -> int:
+    """Worker job: sync calendars not synced in the last 15 minutes."""
+    conns = (await db.scalars(
+        select(Connection).where(
+            Connection.service == "calendar", Connection.status == "active",
+            Connection.sync_to_tasks.is_(True),
+            (Connection.synced_at.is_(None)) | (Connection.synced_at <= now - SYNC_EVERY))
+        .limit(20)
+    )).all()
+    total = 0
+    for conn in conns:
+        try:
+            total += (await sync_user(db, conn.owner_user_id, now))[1]
+        except Exception:  # noqa: BLE001 - one bad calendar must not stop the others
+            log.exception("calendar_sync_failed")
+            await db.rollback()
+    return total
+
+
+async def remove_open_copies(db: AsyncSession, user_id: uuid.UUID) -> int:
+    """Delete the open tasks copied from the calendar (done ones stay as history)."""
+    res = await db.execute(delete(Task).where(
+        Task.owner_user_id == user_id, Task.external_source == SOURCE, Task.status == "open"))
+    return res.rowcount or 0

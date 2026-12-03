@@ -44,7 +44,7 @@ class TaskAgent(BaseAgent):
     async def execute(self, request: AgentRequest, ctx: AgentContext) -> AgentResult:
         counts = await task_service.summary(ctx.db, ctx.user_id)
         today = await task_service.list_tasks(ctx.db, ctx.user_id, "today")
-        open_today = [t for t in today if t.status == "open"]
+        open_today = [t for t in today if t.status == "open" and t.external_source is None]
         start, end = day_bounds(utcnow(), await user_zone(ctx.db, ctx.user_id))
         calendar_status, events = await integrations.todays_events(ctx.db, ctx.user_id,
                                                                    start, end)

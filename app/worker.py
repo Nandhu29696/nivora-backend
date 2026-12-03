@@ -26,6 +26,7 @@ from app.core.logging import configure_logging, log
 from app.email_agent.service import sync_due
 from app.health.service import health_due
 from app.health.smart import weekly_reports
+from app.integrations import calendar_sync
 from app.models import JobExecution, JobRun, Notification, Reminder, WorkerHeartbeat
 from app.models.base import utcnow
 from app.news.service import digests_due, refresh_job
@@ -194,6 +195,7 @@ async def tick() -> dict[str, int]:
     # Order matters: anything that creates notifications runs before delivery.
     return {
         "reminders_fired": await _job("reminders", fire_due_reminders),
+        "calendar_tasks": await _job("calendar", calendar_sync.sync_due),
         "weather_alerts": await _job("weather", check_due_places),
         "emails_synced": await _job("gmail", sync_due),
         "news_stories_updated": await _job("news_refresh", refresh_job),
