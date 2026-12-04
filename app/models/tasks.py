@@ -168,6 +168,8 @@ class Notification(Base):
     source_agent: Mapped[str] = mapped_column(String(32))
     title: Mapped[str] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(String(2000), default="")
+    # Where tapping it goes: an app path ("/news") or an https article link. None: the agent's page.
+    link: Mapped[str | None] = mapped_column(String(500))
     channels: Mapped[list[str]] = mapped_column(JSONB, default=list)
     # pending | sent | partial | failed | skipped
     status: Mapped[str] = mapped_column(String(16), default="pending")

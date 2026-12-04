@@ -107,6 +107,7 @@ async def test_climate_watch_prefers_local_story_once_a_day(
         assert await climate.watch_due(db, noon) == 1
         n = await db.scalar(select(Notification))
     assert n.title == "Near you: Flood warnings issued for Leeds as rivers rise"
+    assert n.link == "https://x.test/Flood wa"  # tapping opens the article itself
     async with db_session_factory() as db:  # once a day
         assert await climate.watch_due(db, noon + timedelta(hours=3)) == 0
     async with db_session_factory() as db:  # next morning: a different story (still within a day)
@@ -126,3 +127,21 @@ async def test_climate_watch_can_be_turned_off(
     await _story(db_session_factory, "Heatwave grips the UK", base=noon)
     async with db_session_factory() as db:
         assert await climate.watch_due(db, noon) == 0
+
+
+async def test_notification_links_are_app_paths_or_https_only(
+        client: AsyncClient, db_session_factory) -> None:
+    from app.notifications.channels import open_url  # noqa: PLC0415
+    from app.notifications.service import notify  # noqa: PLC0415
+    await _login(client)
+    async with db_session_factory() as db:
+        from app.models import User  # noqa: PLC0415
+        user = await db.scalar(select(User))
+        now = datetime.now(UTC)
+        bad = await notify(db, user.id, "weather", "t", "b", now, link="javascript:alert(1)")
+        plain = await notify(db, user.id, "weather", "t", "b", now, link="http://example.com")
+        good = await notify(db, user.id, "weather", "t", "b", now, link="https://example.com/a")
+        app_path = await notify(db, user.id, "news", "t", "b", now, link="/news")
+    assert bad.link is None and open_url(bad) == "/weather"
+    assert plain.link is None
+    assert open_url(good) == "https://example.com/a" and open_url(app_path) == "/news"

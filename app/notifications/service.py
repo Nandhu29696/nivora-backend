@@ -31,8 +31,12 @@ async def notify(
     now: datetime,
     reminder_id: uuid.UUID | None = None,
     urgent: bool = False,
+    link: str | None = None,
 ) -> Notification:
-    """Create a notification with its channels and delivery time. Doesn't commit."""
+    """Create a notification with its channels and delivery time. Doesn't commit.
+    `link` is where tapping it goes: an app path or an https URL (default: the agent's page)."""
+    if link and not (link.startswith("/") or link.startswith("https://")):
+        link = None  # only app paths and secure web links
     prefs = await get_preferences(db, user_id)
     enabled = {"push": prefs.push_enabled, "email": prefs.email_enabled,
                "whatsapp": prefs.whatsapp_enabled}
@@ -45,6 +49,7 @@ async def notify(
         source_agent=source_agent,
         title=title,
         body=body,
+        link=link[:500] if link else None,
         channels=chosen,
         status="pending" if chosen else "skipped",
         held_for_quiet_hours=held,

@@ -42,7 +42,8 @@ class EmailChannel:
         msg["From"] = s.smtp_from
         msg["To"] = user.email
         msg["Subject"] = n.title
-        msg.set_content(f"{n.body}\n\n— Personal AI Agent")
+        more = f"\n\nRead more: {n.link}" if n.link and n.link.startswith("https://") else ""
+        msg.set_content(f"{n.body}{more}\n\n— Personal AI Agent")
         try:
             await send_email(msg)  # usage is recorded by the mailer
         except (aiosmtplib.SMTPException, OSError) as exc:
@@ -77,7 +78,7 @@ class PushChannel:
         s = get_settings()
         messages = [
             {"to": d.expo_push_token, "title": n.title, "body": n.body, "sound": "default",
-             "data": {"notification_id": str(n.id), "agent": n.source_agent}}
+             "data": {"notification_id": str(n.id), "agent": n.source_agent, "url": open_url(n)}}
             for d in devices
         ]
         headers = {"Accept": "application/json"}
@@ -109,7 +110,7 @@ class PushChannel:
             return 0, False
         payload = json.dumps({
             "title": n.title, "body": n.body, "tag": str(n.id),
-            "url": WEB_PATHS.get(n.source_agent, "/alerts"),
+            "url": open_url(n),
         })
         ok, retry = 0, False
         for sub in subs:
@@ -146,6 +147,11 @@ class PushChannel:
 # Where a click on a browser notification opens the website.
 WEB_PATHS = {"task": "/tasks", "weather": "/weather", "email": "/email", "news": "/news",
              "travel": "/travel", "brief": "/brief", "health": "/health"}
+
+
+def open_url(n: Notification) -> str:
+    """What tapping a notification opens: its own link, else its agent's page."""
+    return n.link or WEB_PATHS.get(n.source_agent, "/alerts")
 
 
 class WhatsAppChannel:

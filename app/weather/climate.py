@@ -92,8 +92,11 @@ async def watch_due(db: AsyncSession, now: datetime) -> int:
                 continue
             story, near = found
             title = ("Near you: " if near else "Climate watch: ") + story.title
-            body = (story.summary or "")[:240] or "Open News to read more."
-            await notify(db, place.owner_user_id, "weather", title[:200], body, now)
+            body = (story.summary or "")[:240] or "Tap to read the story."
+            # Tapping it opens the article itself; News is the fallback.
+            source = (story.sources or [{}])[0].get("url") or ""
+            link = source if source.startswith("https://") else "/news"
+            await notify(db, place.owner_user_id, "weather", title[:200], body, now, link=link)
             watch.last_sent_on, watch.last_story_id = local.date(), story.id
             sent += 1
         except Exception:  # noqa: BLE001 - one user must not stop the others

@@ -169,6 +169,7 @@ class NotificationOut(BaseModel):
     source_agent: str
     title: str
     body: str
+    link: str | None = None
     channels: list[str]
     status: str
     held_for_quiet_hours: bool
