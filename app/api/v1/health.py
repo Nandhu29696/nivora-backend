@@ -464,7 +464,7 @@ async def add_log(body: LogIn, current: CurrentUser = Depends(get_current_user),
     now = utcnow()
     logged_at = body.logged_at or now
     if logged_at > now + timedelta(minutes=5):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That time is in the future")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That time is in the future")
     data: dict[str, Any] = {}
     if body.kind == "sleep":
         data = {"start": body.sleep_start.isoformat() if body.sleep_start else None,
@@ -560,7 +560,7 @@ async def update_medication(med_id: uuid.UUID, body: MedicationUpdate,
         if value is not None or key == "end_date":
             setattr(med, key, value)
     if med.end_date and med.end_date < med.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "The end date is before the start date")
     if not _needs_refill(med):
         med.refill_warned = False
@@ -693,7 +693,7 @@ async def parse_text(body: ParseIn, current: CurrentUser = Depends(get_current_u
             continue
         entries.append(d)
     if not entries:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "I couldn't find anything to log. Try “drank 500 ml water”, "
                             "“walked 30 min” or “slept 11 to 6:30”.")
     return ParseOut(entries=entries, used_ai=used_ai)

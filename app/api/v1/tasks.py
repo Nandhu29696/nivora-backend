@@ -185,7 +185,7 @@ async def calendar(
     """Events (read live from Google) and your own dated tasks between start and end, for the
     calendar view. At most 62 days at a time."""
     if end <= start or end - start > timedelta(days=62):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Pick a range up to 62 days")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Pick a range up to 62 days")
     uid = current.user.id
     tz = await user_zone(db, uid)
     status_, events = await integrations.todays_events(db, uid, start, end)
