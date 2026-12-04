@@ -30,6 +30,7 @@ if settings.cors_allowed_origins:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["Authorization", "Content-Type", "X-Client", "X-Request-ID"],
+        expose_headers=["X-Total-Count"],  # paged admin lists
     )
 
 app.add_middleware(RequestContextMiddleware)  # outermost: wraps CORS and errors

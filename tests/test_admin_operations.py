@@ -132,3 +132,19 @@ async def test_operations_endpoints_reject_non_admins(client: AsyncClient, path:
     headers = {"Authorization": f"Bearer {member['access_token']}"}
     denied = await client.get(path, headers=headers)
     assert denied.status_code == 403
+
+
+async def test_admin_lists_page_with_totals_and_sort(client, db_session_factory) -> None:  # type: ignore[no-untyped-def]
+    h, _ = await _admin_headers(client, db_session_factory)
+    for name in ("zed", "amy", "kim"):
+        await _register(client, f"{name}@example.com")
+    page = (await client.get("/api/v1/admin/users?sort=name&order=asc&limit=2", headers=h)).json()
+    assert page["total"] >= 4 and len(page["users"]) == 2
+    assert page["users"][0]["email"] == "amy@example.com"
+    rest = (await client.get("/api/v1/admin/users?sort=name&order=asc&limit=2&offset=2", headers=h)).json()
+    assert {u["email"] for u in page["users"]}.isdisjoint({u["email"] for u in rest["users"]})
+
+    audit = await client.get("/api/v1/admin/audit?limit=1", headers=h)
+    assert audit.status_code == 200 and int(audit.headers["x-total-count"]) >= len(audit.json())
+    logs = await client.get("/api/v1/admin/request-logs?limit=1", headers=h)
+    assert logs.status_code == 200 and "x-total-count" in logs.headers

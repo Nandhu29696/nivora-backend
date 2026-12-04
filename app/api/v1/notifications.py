@@ -48,7 +48,7 @@ async def history(
 ) -> list[NotificationOut]:
     rows = (await db.scalars(
         select(Notification).where(Notification.owner_user_id == current.user.id)
-        .order_by(Notification.created_at.desc()).limit(50)
+        .order_by(Notification.created_at.desc()).limit(200)  # the app pages through these
     )).all()
     return [NotificationOut.model_validate(n) for n in rows]
 

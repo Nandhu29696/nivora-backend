@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import delete, distinct, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,6 +163,13 @@ class RequestLogOut(BaseModel):
     status_code: int
     duration_ms: int
     occurred_at: datetime
+
+
+TOTAL = "X-Total-Count"
+
+
+async def _count(db: AsyncSession, query) -> int:  # type: ignore[no-untyped-def]
+    return await db.scalar(select(func.count()).select_from(query.subquery())) or 0
 
 
 async def _row(db: AsyncSession, user: User) -> AdminUser:
@@ -356,12 +363,14 @@ async def operations(_: CurrentUser = Depends(admin_only),
 
 @router.get("/audit", response_model=list[AuditEventOut])
 async def audit_events(
+    response: Response,
     q: str | None = Query(None, max_length=100),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     _: CurrentUser = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> list[AuditEventOut]:
+    """Newest first. X-Total-Count gives the number of matching events, for paging."""
     query = select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.owner_user_id)
     if q and q.strip():
         like = f"%{q.strip()}%"
@@ -371,6 +380,7 @@ async def audit_events(
             AuditLog.action.ilike(like),
             AuditLog.target.ilike(like),
         ))
+    response.headers[TOTAL] = str(await _count(db, query))
     rows = (await db.execute(
         query.order_by(AuditLog.created_at.desc()).limit(limit).offset(offset)
     )).all()
@@ -390,6 +400,7 @@ async def audit_events(
 
 @router.get("/request-logs", response_model=list[RequestLogOut])
 async def request_logs(
+    response: Response,
     q: str | None = Query(None, max_length=100),
     method: str | None = Query(None, max_length=10),
     status_code: int | None = Query(None, ge=100, le=599),
@@ -412,6 +423,7 @@ async def request_logs(
         query = query.where(RequestLog.method == method.upper())
     if status_code is not None:
         query = query.where(RequestLog.status_code == status_code)
+    response.headers[TOTAL] = str(await _count(db, query))
     rows = (await db.scalars(
         query.order_by(RequestLog.occurred_at.desc()).limit(limit).offset(offset)
     )).all()
@@ -433,6 +445,8 @@ async def request_logs(
 async def list_users(q: str | None = Query(None, max_length=100),
                      role: str | None = Query(None, max_length=32),
                      limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
+                     sort: Literal["created_at", "name", "last_login_at"] = "created_at",
+                     order: Literal["asc", "desc"] = "desc",
                      _: CurrentUser = Depends(admin_only),
                      db: AsyncSession = Depends(get_db)) -> UserPage:
     query = select(User)
@@ -444,7 +458,12 @@ async def list_users(q: str | None = Query(None, max_length=100),
             select(UserRole.user_id).join(Role, Role.id == UserRole.role_id)
             .where(Role.name == role)))
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    users = (await db.scalars(query.order_by(User.created_at.desc())
+    column = (func.lower(func.coalesce(User.display_name, User.email)) if sort == "name"
+              else getattr(User, sort))
+    ordered = column.asc() if order == "asc" else column.desc()
+    if sort == "last_login_at":  # never signed in goes last either way
+        ordered = ordered.nulls_last()
+    users = (await db.scalars(query.order_by(ordered, User.id)
                               .limit(limit).offset(offset))).all()
     return UserPage(total=total, users=[await _row(db, u) for u in users])
 
