@@ -141,7 +141,8 @@ async def test_admin_lists_page_with_totals_and_sort(client, db_session_factory)
     page = (await client.get("/api/v1/admin/users?sort=name&order=asc&limit=2", headers=h)).json()
     assert page["total"] >= 4 and len(page["users"]) == 2
     assert page["users"][0]["email"] == "amy@example.com"
-    rest = (await client.get("/api/v1/admin/users?sort=name&order=asc&limit=2&offset=2", headers=h)).json()
+    rest = (await client.get("/api/v1/admin/users?sort=name&order=asc&limit=2&offset=2",
+                             headers=h)).json()
     assert {u["email"] for u in page["users"]}.isdisjoint({u["email"] for u in rest["users"]})
 
     audit = await client.get("/api/v1/admin/audit?limit=1", headers=h)

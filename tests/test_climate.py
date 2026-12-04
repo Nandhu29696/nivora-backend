@@ -82,11 +82,11 @@ async def test_climate_alerts_sent_once_uv_stays_on_page(
 
 
 async def _story(db_session_factory, title: str, topic: str = "climate",
-                 hours_ago: int = 2) -> None:
+                 hours_ago: int = 2, base: datetime | None = None) -> None:
     async with db_session_factory() as db:
         db.add(NewsStory(cluster_key=title[:60], title=title, topic=topic, summary="Details.",
                          sources=[{"name": "The Guardian", "url": f"https://x.test/{title[:8]}"}],
-                         published_at=datetime.now(UTC) - timedelta(hours=hours_ago)))
+                         published_at=(base or datetime.now(UTC)) - timedelta(hours=hours_ago)))
         await db.commit()
 
 
@@ -96,20 +96,21 @@ async def test_climate_watch_prefers_local_story_once_a_day(
     await client.put("/api/v1/notifications/preferences", headers=h,
                      json={"quiet_hours_enabled": False})
     await _add_leeds(client, h)
-    await _story(db_session_factory, "Wildfires spread across southern Europe")
-    await _story(db_session_factory, "Flood warnings issued for Leeds as rivers rise", "top")
-    await _story(db_session_factory, "New phone launched", "technology")
-    await _story(db_session_factory, "Record heat in 2019 recalled", hours_ago=60)
+    noon = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    await _story(db_session_factory, "Wildfires spread across southern Europe", base=noon)
+    await _story(db_session_factory, "Flood warnings issued for Leeds as rivers rise", "top",
+                 base=noon)
+    await _story(db_session_factory, "New phone launched", "technology", base=noon)
+    await _story(db_session_factory, "Record heat in 2019 recalled", hours_ago=60, base=noon)
 
-    noon = datetime.now(UTC).replace(hour=12, minute=0)
     async with db_session_factory() as db:
         assert await climate.watch_due(db, noon) == 1
         n = await db.scalar(select(Notification))
     assert n.title == "Near you: Flood warnings issued for Leeds as rivers rise"
     async with db_session_factory() as db:  # once a day
         assert await climate.watch_due(db, noon + timedelta(hours=3)) == 0
-    async with db_session_factory() as db:  # next day: a different story
-        assert await climate.watch_due(db, noon + timedelta(days=1)) == 1
+    async with db_session_factory() as db:  # next morning: a different story (still within a day)
+        assert await climate.watch_due(db, noon + timedelta(hours=20)) == 1
         titles = (await db.scalars(select(Notification.title))).all()
     assert "Climate watch: Wildfires spread across southern Europe" in titles
 
@@ -121,6 +122,7 @@ async def test_climate_watch_can_be_turned_off(
     assert (await client.get("/api/v1/weather/climate-watch", headers=h)).json()["enabled"]
     res = await client.put("/api/v1/weather/climate-watch", headers=h, json={"enabled": False})
     assert res.status_code == 200 and res.json()["enabled"] is False
-    await _story(db_session_factory, "Heatwave grips the UK")
+    noon = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    await _story(db_session_factory, "Heatwave grips the UK", base=noon)
     async with db_session_factory() as db:
-        assert await climate.watch_due(db, datetime.now(UTC).replace(hour=12)) == 0
+        assert await climate.watch_due(db, noon) == 0
